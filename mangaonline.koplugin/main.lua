@@ -11,6 +11,7 @@ local DataStorage = require("datastorage")
 local DocSettings = require("docsettings")
 local Event = require("ui/event")
 local logger = require("logger")
+local ffiUtil = require("ffi/util")
 local lfs = require("libs/libkoreader-lfs")
 local http = require("socket.http")
 local socketutil = require("socketutil")
@@ -20,32 +21,48 @@ local site = "https://www.mangaworld.me"
 local library = DataStorage:getDataDir() .. "/manga-online"
 local Manga = Widget:extend{ name = "mangaonline", is_doc_only = false }
 
+local transientNetworkErrors = {
+    wantread = true, wantwrite = true, timeout = true, ["sink timeout"] = true, closed = true,
+}
+
 local function get(url, limit, referer)
-    local chunks, total = {}, 0
-    socketutil:set_timeout(10, 30)
-    local ok, result, status = pcall(http.request, {
-        url = url,
-        redirect = false,
-        headers = { ["Accept-Encoding"] = "identity", Referer = referer },
-        sink = function(chunk, err)
-            if err then return nil, err end
-            if chunk then
-                total = total + #chunk
-                if total > limit then return nil, "Risposta troppo grande" end
-                chunks[#chunks + 1] = chunk
-            end
-            return 1
-        end,
-    })
-    socketutil:reset_timeout()
-    if not ok or not result or tonumber(status) ~= 200 then
-        error("Richiesta a MangaWorld non riuscita (" ..
-            tostring(ok and (status or result) or "errore di rete") .. ").", 0)
+    local failure
+    for attempt = 1, 2 do
+        local chunks, total = {}, 0
+        local deadline = os.time() + (attempt == 1 and 45 or 60)
+        socketutil:set_timeout(attempt == 1 and 15 or 30, attempt == 1 and 45 or 60)
+        local ok, result, status = pcall(http.request, {
+            url = url,
+            redirect = false,
+            headers = { ["Accept-Encoding"] = "identity", Referer = referer },
+            sink = function(chunk, err)
+                if err then return nil, err end
+                if chunk then
+                    if os.time() > deadline then return nil, "sink timeout" end
+                    total = total + #chunk
+                    if total > limit then return nil, "Risposta troppo grande" end
+                    chunks[#chunks + 1] = chunk
+                end
+                return 1
+            end,
+        })
+        socketutil:reset_timeout()
+        if ok and result and tonumber(status) == 200 then return table.concat(chunks) end
+        failure = ok and (status or result) or result
+        if not transientNetworkErrors[failure] or attempt == 2 then break end
+        logger.warn("mangaonline: nuovo tentativo HTTPS", failure)
     end
-    return table.concat(chunks)
+    local host = url:match("^https://([^/]+)")
+    local resource = url:match("^https://[^/]+/([^/?]+)")
+    local stage = (resource == "chapters" and "immagine del capitolo")
+        or (resource == "mangas" and "copertina") or "pagina MangaWorld"
+    local reason = transientNetworkErrors[failure] and "connessione scaduta o interrotta"
+        or "richiesta non riuscita"
+    error(stage .. " (" .. host .. "): " .. reason .. " · " .. tostring(failure), 0)
 end
 
 local function attribute(tag, name)
+    name = name:gsub("(%W)", "%%%1")
     return tag:match("%s" .. name .. '%s*=%s*"([^"]*)"')
         or tag:match("%s" .. name .. "%s*=%s*'([^']*)'")
 end
@@ -157,7 +174,7 @@ function Manga:showFavorite(path)
         items[#items + 1] = {
             text = favorite.last_label and "Riprendi · " .. favorite.last_label or "Riprendi la lettura",
             action = function(menu)
-                self:readChapter(favorite.last, menu, favorite.last_label, favorite.title)
+                self:readChapter(favorite.last, menu, favorite.last_label, favorite.title, true)
             end,
         }
     end
@@ -310,53 +327,259 @@ function Manga:downloadCurrentCover(file, slug, series)
     end)
 end
 
-function Manga:readChapter(path, menu, label, title)
-    local slug, id = path:match("/manga/%d+/([^/]+)/read/([^/]+)")
-    local file = library .. "/" .. slug .. "-" .. id .. ".cbz"
-    local series = path:match("^(.-)/read/")
-    local function finish()
-        local current = { file = file, series = series, chapter = path, label = label,
-            title = title or seriesTitle(series) }
-        G_reader_settings:saveSetting("mangaonline_last_chapter", current)
-        local favorites = favoriteList()
-        local favorite = favorites[series]
-        if favorite then
-            if favorite.last ~= path then favorite.last_label = nil end
-            favorite.last = path
-            favorite.last_label = label or favorite.last_label
-            saveFavorites(favorites)
-        else
-            G_reader_settings:flush()
+local function chapterIdentity(path)
+    return path:match("^/manga/%d+/([%w%-]+)/read/([%w%-]+)$")
+end
+
+local function managedChapter(file)
+    if not file then return end
+    local prefix = library .. "/"
+    if file:sub(1, #prefix) ~= prefix then
+        local root = ffiUtil.realpath(library)
+        if not root then return end
+        prefix = root .. "/"
+        file = ffiUtil.realpath(file) or file
+        if file:sub(1, #prefix) ~= prefix then return end
+    end
+    local name = file:sub(#prefix + 1)
+    local slug, id = name:match("^([%w%-]+) %- Capitolo [%d.%-]+ %[([%w%-]+)%]%.cbz$")
+    if slug then return slug, id end
+    return name:match("^([%w%-]+)%-([%w]+)%.cbz$")
+end
+
+local function chapterFile(path, label)
+    local slug, id = chapterIdentity(path)
+    if not slug then return end
+    local old_file = library .. "/" .. slug .. "-" .. id .. ".cbz"
+    if lfs.attributes(old_file, "mode") == "file" then return old_file end
+
+    local prefix = slug .. " - Capitolo "
+    local suffix = " [" .. id .. "].cbz"
+    if lfs.attributes(library, "mode") == "directory" then
+        for name in lfs.dir(library) do
+            if name:sub(1, #prefix) == prefix and name:sub(-#suffix) == suffix
+                and lfs.attributes(library .. "/" .. name, "mode") == "file" then
+                return library .. "/" .. name
+            end
         end
+    end
+
+    local number = label and label:match("[Cc]apitolo%s+([%-]?%d+[%.%,%d]*)")
+    if number then
+        number = number:gsub(",", "."):gsub("%.+$", "")
+        return library .. "/" .. prefix .. number .. suffix
+    end
+    return old_file
+end
+
+local function rememberChapter(path, file, label, title, previous, navigation)
+    local series = path:match("^(.-)/read/")
+    local current = { file = file, series = series, chapter = path, label = label,
+        title = title or seriesTitle(series), previous = previous, navigation = navigation }
+    G_reader_settings:saveSetting("mangaonline_last_chapter", current)
+    local favorites = favoriteList()
+    local favorite = favorites[series]
+    if favorite then
+        if favorite.last ~= path then favorite.last_label = nil end
+        favorite.last = path
+        favorite.last_label = label or favorite.last_label
+        saveFavorites(favorites)
+    else
+        G_reader_settings:flush()
+    end
+end
+
+local function chapterNavigation(html, path)
+    local series = path:match("^(.-)/read/")
+    local prefix = series .. "/read/"
+    local next_path, next_label, previous_path
+    for tag in html:gmatch("<a%s[^>]*>") do
+        local label = attribute(tag, "aria-label") or ""
+        local target = mangaPath(attribute(tag, "href") or "")
+        if target and target ~= path and target:sub(1, #prefix) == prefix then
+            local label_text = label:match("^Capitolo successivo:%s*(.+)")
+            if label_text then
+                next_path, next_label = target, clean(label_text)
+            elseif label:match("^Capitolo precedente:") then
+                previous_path = target
+            end
+        end
+    end
+    return next_path, next_label, previous_path
+end
+
+local function downloadChapter(path, label)
+    local chapter = site .. path .. "?style=list"
+    local html = get(chapter, 4 * 1024 * 1024)
+    local heading = html:match("<h1[^>]*>(.-)</h1%s*>")
+    local images = chapterImages(html)
+    local chapter_label = heading and clean(heading)
+    if not chapter_label or not chapter_label:match("[Cc]apitolo%s+%-?%d") then chapter_label = label end
+    local file = chapterFile(path, chapter_label)
+    local next_path, next_label, previous_path = chapterNavigation(html, path)
+    local navigation = next_path and { next_path, next_label, previous_path } or nil
+    if lfs.attributes(file, "mode") == "file" then return file, navigation end
+    offlineFolder()
+    local writer = Archive.Writer:new()
+    local partial = file .. ".part"
+    local ok, err = pcall(function()
+        assert(writer:open(partial, "zip"), "Impossibile creare il CBZ.")
+        writer:setZipCompression("store")
+        for index, image in ipairs(images) do
+            local data = get(image, 16 * 1024 * 1024, chapter)
+            local ext = extension(data)
+            if not ext then error("Immagine non valida alla pagina " .. index .. ".", 0) end
+            assert(writer:addFileFromMemory(("%05d.%s"):format(index, ext), data),
+                "Impossibile scrivere la pagina " .. index .. ".")
+        end
+    end)
+    writer:close()
+    if ok then ok, err = os.rename(partial, file) end
+    if not ok then os.remove(partial); error(err, 0) end
+    local cover_ok, cover_error = pcall(applyCover, file, path:match("^(.-)/read/"))
+    if not cover_ok then logger.warn("mangaonline: copertina", cover_error) end
+    return file, navigation
+end
+
+function Manga:readChapter(path, menu, label, title, resume)
+    local file = chapterFile(path)
+    local navigation
+    local function finish()
+        local current = resume and G_reader_settings:readSetting("mangaonline_last_chapter")
+        local previous = current and current.chapter == path and current.previous or nil
+        if current and current.chapter == path and not navigation then navigation = current.navigation end
+        rememberChapter(path, file, label, title, previous, navigation)
         if menu then UI:close(menu) end
         openBook(file)
     end
     if lfs.attributes(file, "mode") == "file" then finish(); return end
-
     online("Scarico il capitolo…", function()
-        local chapter = site .. path .. "?style=list"
-        local images = chapterImages(get(chapter, 4 * 1024 * 1024))
-        offlineFolder()
-        local writer = Archive.Writer:new()
-        local partial = file .. ".part"
-        local ok, err = pcall(function()
-            assert(writer:open(partial, "zip"), "Impossibile creare il CBZ.")
-            writer:setZipCompression("store")
-            for index, image in ipairs(images) do
-                local data = get(image, 16 * 1024 * 1024, chapter)
-                local ext = extension(data)
-                if not ext then error("Immagine non valida alla pagina " .. index .. ".", 0) end
-                assert(writer:addFileFromMemory(("%05d.%s"):format(index, ext), data),
-                    "Impossibile scrivere la pagina " .. index .. ".")
-            end
-        end)
-        writer:close()
-        if ok then ok, err = os.rename(partial, file) end
-        if not ok then os.remove(partial); error(err, 0) end
-        local cover_ok, cover_error = pcall(applyCover, file, series)
-        if not cover_ok then logger.warn("mangaonline: copertina", cover_error) end
+        file, navigation = downloadChapter(path, label)
         return finish
     end)
+end
+
+local function hasChapterFile(file, expected)
+    if file == expected then return true end
+    local actual_path = ffiUtil.realpath(file)
+    return actual_path and actual_path == ffiUtil.realpath(expected)
+end
+
+local function seriesNavigation(path)
+    local series = path:match("^(.-)/read/")
+    local prefix = series .. "/read/"
+    local html = get(site .. series, 4 * 1024 * 1024)
+    local chapters, seen = {}, {}
+    local first, last
+    for attrs, body in html:gmatch("<a%s([^>]+)>(.-)</a%s*>") do
+        local target = mangaPath(attribute(" " .. attrs, "href") or "")
+        if target and target:sub(1, #prefix) == prefix then
+            local label = clean(body)
+            local classes = " " .. (attribute(" " .. attrs, "class") or "") .. " "
+            if label == "Primo capitolo" then first = target end
+            if label == "Ultimo capitolo" then last = target end
+            if classes:find("%sch%s") and not seen[target] then
+                chapters[#chapters + 1] = { path = target, label = label }
+                seen[target] = true
+            end
+        end
+    end
+    if #chapters == 0 then return end
+    local left, right = chapters[1].path, chapters[#chapters].path
+    local direction
+    if left == last or right == first then
+        direction = -1
+    elseif left == first or right == last then
+        direction = 1
+    end
+    if not direction then return end
+    for index, chapter in ipairs(chapters) do
+        if chapter.path == path then
+            local following = chapters[index + direction]
+            local prior = chapters[index - direction]
+            return following and following.path, following and following.label, prior and prior.path
+        end
+    end
+end
+
+function Manga:advanceChapter(file, slug, id)
+    if self.advance_pending then return true end
+    local function advance()
+        if self.advance_pending or not self.ui.document or self.ui.document.file ~= file then return end
+        self.advance_pending = true
+        local info = Info:new{ text = "Cerco il capitolo successivo…" }
+        UI:show(info)
+        UI:forceRePaint()
+        UI:nextTick(function()
+            local current = G_reader_settings:readSetting("mangaonline_last_chapter")
+            if current and chapterFile(current.chapter) then
+                local known_file = chapterFile(current.chapter)
+                if known_file ~= file then
+                    local absolute = ffiUtil.realpath(known_file)
+                    if not absolute or absolute ~= ffiUtil.realpath(file) then current = nil end
+                end
+            else
+                current = nil
+            end
+            local ok, next_path, next_label, previous_path, path, next_file, navigation = pcall(function()
+                local path = current and current.chapter or resolveSeries(slug) .. "/read/" .. id
+                local next_path, next_label, previous
+                local cached = current and current.navigation
+                if cached then
+                    next_path, next_label, previous = cached[1], cached[2], cached[3]
+                else
+                    local html = get(site .. path .. "?style=list", 4 * 1024 * 1024)
+                    next_path, next_label, previous = chapterNavigation(html, path)
+                    if not next_path then
+                        next_path, next_label, previous = seriesNavigation(path)
+                    end
+                end
+                local next_file, navigation
+                if next_path then
+                    next_file = chapterFile(next_path, next_label)
+                    if lfs.attributes(next_file, "mode") ~= "file" then
+                        next_file, navigation = downloadChapter(next_path, next_label)
+                    end
+                end
+                return next_path, next_label, previous, path, next_file, navigation
+            end)
+            UI:close(info)
+            self.advance_pending = nil
+            if not self.ui.document or self.ui.document.file ~= file then return end
+            if not ok then
+                UI:show(Info:new{ text = "Impossibile aprire il capitolo successivo.\n" .. tostring(next_path) })
+                return
+            end
+            if not next_path then
+                UI:show(Info:new{ text = "Nessun capitolo successivo trovato su MangaWorld." })
+                return
+            end
+            local status = self.ui.status
+            if status and status.markBook and G_reader_settings:isTrue("end_document_auto_mark") then
+                status:markBook(true)
+            end
+            self.ui:switchDocument(next_file, nil, function(reader)
+                if reader and (not reader.document or not hasChapterFile(reader.document.file, next_file)) then return end
+                rememberChapter(next_path, next_file, next_label, current and current.title, path, navigation)
+                -- Remove only the chapter through which the reader entered this sequence,
+                -- and only when MangaWorld still identifies it as the immediate predecessor.
+                if current and previous_path and current.previous == previous_path then
+                    local previous_file = chapterFile(previous_path)
+                    if previous_file and previous_file ~= file and previous_file ~= next_file
+                        and lfs.attributes(previous_file, "mode") == "file" then
+                        local removed, err = os.remove(previous_file)
+                        if not removed then logger.warn("mangaonline: rimozione capitolo", err) end
+                    end
+                end
+            end)
+        end)
+    end
+    if Network:isConnected() then
+        advance()
+    else
+        Network:runWhenOnline(advance)
+    end
+    return true
 end
 
 function Manga:browse(path, title)
@@ -436,7 +659,7 @@ function Manga:showOffline()
         for name in lfs.dir(library) do
             local path = library .. "/" .. name
             if name:match("%.cbz$") and lfs.attributes(path, "mode") == "file" then
-                items[#items + 1] = { text = name:sub(1, -5), action = function(menu)
+                items[#items + 1] = { text = name:sub(1, -5):gsub(" %[[%w%-]+%]$", ""), action = function(menu)
                     UI:close(menu)
                     openBook(path)
                 end }
@@ -450,9 +673,34 @@ end
 
 function Manga:init()
     self.ui.menu:registerToMainMenu(self)
+    local ui = self.ui
+    local file = ui.document and ui.document.file
+    local slug, id = managedChapter(file)
+    if not slug then return end
+
+    local routeEvent = ui.handleEvent
+    ui.handleEvent = function(reader, event)
+        if event.handler == "onEndOfBook" and reader.document
+            and reader.document.file == file then
+            self:advanceChapter(file, slug, id)
+            return true
+        end
+        return routeEvent(reader, event)
+    end
 end
 
-local function addFileManagerTab(items, actions)
+local function mangaMenuIcon(plugin_path)
+    if type(plugin_path) == "string" then
+        local icon = ffiUtil.realpath(plugin_path .. "/mangaonline-menu.svg")
+        if icon and icon:sub(1, 1) == "/" then
+            -- KOReader prepends an icon directory and appends the image extension.
+            return ("../"):rep(40) .. icon:sub(2, -5)
+        end
+    end
+    return "appbar.pageview"
+end
+
+local function addFileManagerTab(items, actions, icon)
     local ok, order = pcall(require, "ui/elements/filemanager_menu_order")
     local tabs = ok and type(order) == "table" and order["KOMenu:menu_buttons"]
     if type(tabs) ~= "table" then return false end
@@ -469,7 +717,7 @@ local function addFileManagerTab(items, actions)
     end
     if insert_at then table.insert(tabs, insert_at, tab_id) end
 
-    items[tab_id] = { icon = "appbar.pageview", text = "mangaonline" }
+    items[tab_id] = { icon = icon, text = "mangaonline" }
     local action_order = {}
     for index, action in ipairs(actions) do
         local id = tab_id .. "_" .. index
@@ -499,10 +747,12 @@ function Manga:addToMainMenu(items)
         })
     end
     local file = self.ui.document and self.ui.document.file
-    local prefix = library .. "/"
-    local slug = file and file:sub(1, #prefix) == prefix
-        and file:sub(#prefix + 1):match("^([%w%-]+)%-[%w]+%.cbz$")
+    local slug, id = managedChapter(file)
     if slug then
+        table.insert(menu, 1, {
+            text = "Capitolo successivo",
+            callback = function() self:advanceChapter(file, slug, id) end,
+        })
         local series = current and current.file == file and current.series
         table.insert(menu, 1, {
             text = "Scarica la copertina della serie",
@@ -510,7 +760,7 @@ function Manga:addToMainMenu(items)
             callback = function() self:downloadCurrentCover(file, slug, series) end,
         })
     end
-    if not self.ui.document and addFileManagerTab(items, menu) then return end
+    if not self.ui.document and addFileManagerTab(items, menu, mangaMenuIcon(self.path)) then return end
     items.mangaonline = {
         text = "mangaonline",
         sorting_hint = "more_tools",
