@@ -27,6 +27,12 @@ La versione minima di KOReader non è stata stabilita. La ricerca e i download r
 
 mangaonline è un progetto indipendente, senza affiliazione con KOReader, Bookshelf o MangaWorld. Il repository contiene il codice del plugin. Usa il plugin per i contenuti che sei autorizzato a consultare e scaricare.
 
+## Disclaimer e Note Legali
+Questo plugin è un semplice strumento tecnico che permette di visualizzare contenuti già disponibili pubblicamente su siti web di terze parti. Lo sviluppatore non ospita, non carica e non distribuisce alcun file protetto da copyright sui propri server, né ha alcun controllo sui contenuti forniti dalle fonti esterne.
+
+## Condizioni d'uso
+L'utente è autorizzato a utilizzare questo plugin e a scaricare o leggere i capitoli solo ed esclusivamente se possiede già la copia fisica originale dei relativi volumi manga, a scopo di lettura personale o backup. Se non possiedi l'opera originale, ti invitiamo a non utilizzare questo strumento e a supportare gli autori acquistando i volumi tramite gli editori e i canali ufficiali. L'utente si assume ogni responsabilità legale derivante dall'uso improprio del plugin.
+
 ## Licenza
 
 Il codice è distribuito con licenza [GNU AGPL v3](LICENSE).
