@@ -1,13 +1,11 @@
-# mangaonline v0.4.5
+# mangaonline v0.4.8
 
-## Novità dalla v0.3.0
+## Novità dalla v0.4.5
 
-- **Avanzamento automatico.** Voltando l’ultima pagina, mangaonline segue l’ordine di MangaWorld, scarica il capitolo successivo se necessario e lo apre in KOReader. Puoi anche usare **Capitolo successivo** dal menu del plugin durante la lettura.
-- **Pulizia dei download in sequenza.** Quando il seguito si apre, il plugin elimina il CBZ del capitolo precedente a quello appena terminato, se è stato letto nella stessa sequenza. Al primo passaggio dopo un avvio manuale, non elimina alcun capitolo.
-- **Nomi dei CBZ leggibili.** I nuovi download mostrano il numero del capitolo nel nome del file, inclusi i numeri decimali. I CBZ già scaricati restano accessibili con il nome originale.
-- **Gestione degli errori.** Se il link al seguito manca, mangaonline controlla l’elenco capitoli della serie. Ritenta le richieste HTTPS quando la connessione scade o viene interrotta. Se il seguito non è disponibile o il download fallisce, il capitolo corrente resta aperto.
-- **Icona mangaonline.** Una nuova icona a vignette identifica la scheda nella barra superiore del browser dei file di KOReader.
+- **Fonti.** In Impostazioni puoi aggiungere, modificare, disattivare, riattivare e rimuovere cataloghi compatibili con MangaWorld. MangaWorld è preconfigurata. I preferiti e i download sono separati per fonte. Rimuovere una fonte lascia i CBZ sul dispositivo.
+- **Informazioni.** Mostra il nome del plugin, l’autore maxmike90, la versione installata e la data della build.
+- **Aggiornamenti.** Controlla l’ultima release stabile di GitHub, chiede conferma prima di scaricarla e verifica lo SHA-256 dello ZIP. Durante l’installazione conserva una copia della versione precedente e propone di riavviare KOReader.
 
 ## Installazione
 
-Scarica lo ZIP allegato, estrailo e sostituisci la cartella `mangaonline.koplugin` nella directory `plugins` di KOReader. Poi riavvia KOReader.
+Per attivare il menu Aggiornamenti, installa la v0.4.8 una volta manualmente. Estrai lo ZIP allegato, sostituisci la cartella `mangaonline.koplugin` dentro `plugins` e riavvia KOReader. Da questa build puoi usare **Impostazioni → Aggiornamenti → Controlla su GitHub** per le release successive.

@@ -2,5 +2,8 @@
 return {
     name = "mangaonline",
     fullname = "mangaonline",
+    author = "maxmike90",
+    version = "0.4.8",
+    updated = "12 dicembre 2026",
     description = "Sfoglia MangaWorld e leggi i capitoli in KOReader.",
 }

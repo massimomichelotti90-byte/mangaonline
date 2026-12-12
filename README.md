@@ -12,9 +12,15 @@ Plugin non ufficiale per [KOReader](https://github.com/koreader/koreader) che pe
 - Passaggio automatico al capitolo successivo dopo l’ultima pagina, con pulizia dei CBZ precedenti durante la lettura in sequenza.
 - Copertine della serie registrate come copertine personalizzate di KOReader. [Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin) può mostrarle tramite Cover browser.
 
+## Impostazioni
+
+- **Fonti** gestisce i cataloghi compatibili con MangaWorld.
+- **Informazioni** mostra autore, versione e data della build.
+- **Aggiornamenti → Controlla su GitHub** installa le nuove release stabili dopo conferma. Installa manualmente la v0.4.8 per aggiungere questa funzione.
+
 ## Installazione
 
-1. Scarica [`mangaonline-v0.4.5.koplugin.zip`](https://github.com/massimomichelotti90-byte/mangaonline/releases/latest) dalla sezione **Releases** oppure usa la cartella `mangaonline.koplugin` di questo repository.
+1. Scarica [`mangaonline-v0.4.8.koplugin.zip`](https://github.com/massimomichelotti90-byte/mangaonline/releases/latest) dalla sezione **Releases** oppure usa la cartella `mangaonline.koplugin` di questo repository.
 2. Copia la cartella `mangaonline.koplugin` nella directory `plugins` della tua installazione di KOReader. Se aggiorni una versione precedente, sostituisci la cartella esistente.
 3. Riavvia KOReader. Nel browser dei file, apri la scheda con l’icona a riquadri nella barra superiore. Durante la lettura, apri **Strumenti → mangaonline**.
 
