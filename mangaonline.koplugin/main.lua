@@ -17,11 +17,16 @@ local http = require("socket.http")
 local socketutil = require("socketutil")
 local util = require("util")
 
-local function showList(title, items)
+local function showList(title, items, back)
+    local rows = {}
+    if back then
+        rows[1] = { text = "‹ Indietro", action = function(menu) UI:close(menu); back() end }
+    end
+    for _, item in ipairs(items) do rows[#rows + 1] = item end
     local menu
     menu = Menu:new{
         title = title,
-        item_table = items,
+        item_table = rows,
         is_borderless = true,
         is_popout = false,
         onMenuSelect = function(_, item) item.action(menu) end,
@@ -29,13 +34,16 @@ local function showList(title, items)
     UI:show(menu)
 end
 
-local function prompt(title, button, callback, initial)
+local function prompt(title, button, callback, initial, back)
     local dialog
     dialog = Input:new{
         title = title,
         input = initial or "",
         buttons = {{
-            { text = "Annulla", callback = function() UI:close(dialog) end },
+            { text = back and "Indietro" or "Annulla", callback = function()
+                UI:close(dialog)
+                if back then back() end
+            end },
             { text = button, is_enter_default = true, callback = function()
                 local value = dialog:getInputText():match("^%s*(.-)%s*$")
                 if value ~= "" then UI:close(dialog); callback(value) end
@@ -198,12 +206,12 @@ local function newCatalog(source, ui)
         UI:show(Info:new{ text = "Serie salvata nei preferiti.", timeout = 2 })
     end
 
-    function Manga:showFavorites()
+    function Manga:showFavorites(back)
         local items = {}
         for path, favorite in pairs(favoriteList()) do
             items[#items + 1] = {
                 text = favorite.title,
-                action = function(menu) UI:close(menu); self:showFavorite(path) end,
+                action = function(menu) UI:close(menu); self:showFavorite(path, back) end,
             }
         end
         table.sort(items, function(a, b) return a.text:lower() < b.text:lower() end)
@@ -211,10 +219,12 @@ local function newCatalog(source, ui)
             UI:show(Info:new{ text = "Apri una serie e scegli «Aggiungi ai preferiti»." })
             return
         end
-        showList("Preferiti", items)
+        showList("Preferiti", items, back)
     end
 
-    function Manga:showFavorite(path)
+    function Manga:showFavorite(path, back)
+        local function favorites() self:showFavorites(back) end
+        local function reopen() self:showFavorite(path, back) end
         local favorite = favoriteList()[path]
         if not favorite then return end
         local items = {}
@@ -228,7 +238,7 @@ local function newCatalog(source, ui)
         end
         items[#items + 1] = {
             text = "Elenco capitoli",
-            action = function(menu) UI:close(menu); self:browse(path, favorite.title) end,
+            action = function(menu) UI:close(menu); self:browse(path, favorite.title, reopen) end,
         }
         items[#items + 1] = {
             text = "Rimuovi dai preferiti",
@@ -240,20 +250,21 @@ local function newCatalog(source, ui)
                         favorites[path] = nil
                         saveFavorites(favorites)
                         UI:close(menu)
-                        self:showFavorites()
+                        favorites()
                     end,
                 })
             end,
         }
-        showList(favorite.title, items)
+        showList(favorite.title, items, favorites)
     end
 
-    function Manga:search(query, page)
+    function Manga:search(query, page, back)
         local location = "/archive?keyword=" .. util.urlEncode(query)
         if page then location = location .. "&page=" .. page end
         online("Cerco su " .. source.name .. "…", function()
             local html = get(site .. location, 4 * 1024 * 1024)
             local items, seen = {}, {}
+            local function results() showList("Risultati · " .. query, items, back) end
             for tag, body in html:gmatch("(<h3%s[^>]*>)(.-)</h3%s*>") do
                 local classes = " " .. (attribute(tag, "class") or "") .. " "
                 if classes:find("%scard%-title%s") then
@@ -264,7 +275,7 @@ local function newCatalog(source, ui)
                         seen[target] = true
                         items[#items + 1] = {
                             text = title,
-                            action = function(menu) UI:close(menu); self:browse(target, title) end,
+                            action = function(menu) UI:close(menu); self:browse(target, title, results) end,
                         }
                     end
                 end
@@ -277,12 +288,12 @@ local function newCatalog(source, ui)
                 if href:find("/archive?", 1, true) and number == next_page then
                     items[#items + 1] = {
                         text = "Pagina successiva",
-                        action = function() self:search(query, next_page) end,
+                        action = function(menu) UI:close(menu); self:search(query, next_page, results) end,
                     }
                     break
                 end
             end
-            return function() showList("Risultati · " .. query, items) end
+            return results
         end)
     end
 
@@ -636,7 +647,7 @@ local function newCatalog(source, ui)
         return true
     end
 
-    function Manga:browse(path, title)
+    function Manga:browse(path, title, back)
         online("Carico " .. source.name .. "…", function()
             local html = get(site .. path, 4 * 1024 * 1024)
             local items, seen = {}, {}
@@ -645,6 +656,9 @@ local function newCatalog(source, ui)
             if not seriesOnly and not name then
                 local heading = html:match("<h1[^>]*>(.-)</h1%s*>")
                 name = heading and clean(heading) or seriesTitle(path)
+            end
+            local function reopen()
+                showList(seriesOnly and "Serie su " .. source.name or name, items, back)
             end
             for attrs, body in html:gmatch("<a%s([^>]+)>(.-)</a%s*>") do
                 local target = mangaPath(attribute(" " .. attrs, "href") or "")
@@ -660,7 +674,7 @@ local function newCatalog(source, ui)
                             text = label,
                             action = function(menu)
                                 if isChapter then self:readChapter(target, menu, label, name)
-                                else UI:close(menu); self:browse(target, label) end
+                                else UI:close(menu); self:browse(target, label, reopen) end
                             end,
                         }
                     end
@@ -673,11 +687,11 @@ local function newCatalog(source, ui)
                     action = function() self:addFavorite(path, name) end,
                 })
             end
-            return function() showList(seriesOnly and "Serie su " .. source.name or name, items) end
+            return reopen
         end)
     end
 
-    function Manga:openLink()
+    function Manga:openLink(back)
         prompt("Link della serie o del capitolo", "Apri", function(value)
             local path = mangaPath(value)
             if not path then
@@ -685,12 +699,12 @@ local function newCatalog(source, ui)
             elseif path:find("/read/", 1, true) then
                 self:readChapter(path)
             else
-                self:browse(path)
+                self:browse(path, nil, back)
             end
-        end)
+        end, nil, back)
     end
 
-    function Manga:showOffline()
+    function Manga:showOffline(back)
         local items = {}
         if lfs.attributes(library, "mode") == "directory" then
             for name in lfs.dir(library) do
@@ -705,7 +719,7 @@ local function newCatalog(source, ui)
         end
         table.sort(items, function(a, b) return a.text < b.text end)
         if #items == 0 then UI:show(Info:new{ text = "Nessun capitolo scaricato." }); return end
-        showList("Capitoli scaricati", items)
+        showList("Capitoli scaricati", items, back)
     end
 
     return Manga
@@ -803,34 +817,51 @@ local function validOrigin(value, sources, except_id)
 end
 
 function Plugin:addSource()
-    prompt("Nome della fonte", "Avanti", function(name)
+    local draft = {}
+    local function list() self:showSources() end
+    local nameStep, catalogStep
+    local function mediaStep()
+        prompt("Indirizzo HTTPS delle immagini (CDN)", "Aggiungi", function(value)
+            draft.media = value
+            local media = httpsOrigin(value)
+            if not media then
+                mediaStep()
+                showNotice("Inserisci l’indirizzo HTTPS delle immagini, senza percorsi.")
+                return
+            end
+            local settings = sourceSettings()
+            if not validOrigin(draft.origin, settings.sources) then return end
+            local id = originKey(draft.origin) == originKey(default_origin) and "default"
+            for _, source in ipairs(settings.sources) do
+                if source.id == "default" then id = nil end
+            end
+            if not id then
+                id = tostring(settings.next_id)
+                settings.next_id = settings.next_id + 1
+            end
+            table.insert(settings.sources, {
+                id = id, name = draft.name, origin = draft.origin, media = media, enabled = true,
+            })
+            saveSources(settings)
+            list()
+        end, draft.media or draft.origin, catalogStep)
+    end
+    catalogStep = function()
         prompt("Indirizzo HTTPS del catalogo compatibile con MangaWorld", "Avanti", function(value)
+            draft.origin = value
             local origin = validOrigin(value, sourceSettings().sources)
             if not origin then return end
-            prompt("Indirizzo HTTPS delle immagini (CDN)", "Aggiungi", function(media_value)
-                local media = httpsOrigin(media_value)
-                if not media then
-                    showNotice("Inserisci l’indirizzo HTTPS delle immagini, senza percorsi.")
-                    return
-                end
-                local settings = sourceSettings()
-                if not validOrigin(origin, settings.sources) then return end
-                local id = originKey(origin) == originKey(default_origin) and "default"
-                for _, source in ipairs(settings.sources) do
-                    if source.id == "default" then id = nil end
-                end
-                if not id then
-                    id = tostring(settings.next_id)
-                    settings.next_id = settings.next_id + 1
-                end
-                table.insert(settings.sources, {
-                    id = id, name = name, origin = origin, media = media, enabled = true,
-                })
-                saveSources(settings)
-                self:showSources()
-            end, origin)
-        end)
-    end)
+            draft.origin = origin
+            mediaStep()
+        end, draft.origin, nameStep)
+    end
+    nameStep = function()
+        prompt("Nome della fonte", "Avanti", function(name)
+            draft.name = name
+            catalogStep()
+        end, draft.name, list)
+    end
+    nameStep()
 end
 
 function Plugin:showSources()
@@ -847,7 +878,7 @@ function Plugin:showSources()
             end,
         }
     end
-    showList("Fonti", items)
+    showList("Fonti", items, function() self:showSettings() end)
 end
 
 function Plugin:editSource(settings, index)
@@ -895,26 +926,28 @@ function Plugin:editSource(settings, index)
                 end,
             })
         end },
-    })
+    }, function() self:showSources() end)
 end
 
 function Plugin:chooseSource(title, action, include_disabled)
     local items = {}
     local selected
+    local function home() self:showHome() end
+    local function picker() showList(title, items, home) end
     for _, source in ipairs(sourceSettings().sources) do
         if source.enabled or include_disabled then
             local catalog = newCatalog(source, self.ui)
             selected = catalog
             items[#items + 1] = { text = source.name, action = function(menu)
                 UI:close(menu)
-                action(catalog)
+                action(catalog, picker)
             end }
         end
     end
     if #items == 1 then
-        action(selected)
+        action(selected, home)
     elseif #items > 1 then
-        showList(title, items)
+        picker()
     else
         showNotice("Apri Impostazioni → Fonti per aggiungere o attivare una fonte.")
     end
@@ -1022,32 +1055,29 @@ function Plugin:showAbout()
     }, "\n"))
 end
 
-function Plugin:addToMainMenu(items)
+function Plugin:menuItems()
     local menu = {
         { text = "Serie aggiornate", callback = function()
-            self:chooseSource("Serie aggiornate", function(c) c:browse("/") end)
+            self:chooseSource("Serie aggiornate", function(c, back) c:browse("/", nil, back) end)
         end },
         { text = "Cerca manga", callback = function()
-            self:chooseSource("Cerca manga", function(c)
-                prompt("Cerca per titolo", "Cerca", function(query) c:search(query) end)
+            self:chooseSource("Cerca manga", function(c, back)
+                local function search()
+                    prompt("Cerca per titolo", "Cerca", function(query) c:search(query, nil, search) end, nil, back)
+                end
+                search()
             end)
         end },
         { text = "Preferiti", callback = function()
-            self:chooseSource("Preferiti", function(c) c:showFavorites() end, true)
+            self:chooseSource("Preferiti", function(c, back) c:showFavorites(back) end, true)
         end },
         { text = "Apri un link", callback = function()
-            self:chooseSource("Apri un link", function(c) c:openLink() end)
+            self:chooseSource("Apri un link", function(c, back) c:openLink(back) end)
         end },
         { text = "Capitoli scaricati", callback = function()
-            self:chooseSource("Capitoli scaricati", function(c) c:showOffline() end, true)
+            self:chooseSource("Capitoli scaricati", function(c, back) c:showOffline(back) end, true)
         end },
-        { text = "Impostazioni", sub_item_table = {
-            { text = "Fonti", callback = function() self:showSources() end },
-            { text = "Informazioni", callback = function() self:showAbout() end },
-            { text = "Aggiornamenti", sub_item_table = {
-                { text = "Controlla su GitHub", callback = function() self:checkUpdates() end },
-            } },
-        } },
+        { text = "Impostazioni", callback = function() self:showSettings() end },
     }
     local file = self.ui.document and self.ui.document.file
     local catalog, slug = self:catalogForFile(file, true)
@@ -1080,6 +1110,38 @@ function Plugin:addToMainMenu(items)
             callback = function() catalog:downloadCurrentCover(file, slug, series) end,
         })
     end
+    return menu
+end
+
+function Plugin:showHome()
+    local items = {}
+    for _, item in ipairs(self:menuItems()) do
+        if not item.enabled_func or item.enabled_func() then
+            items[#items + 1] = { text = item.text, action = function(menu)
+                UI:close(menu)
+                item.callback()
+            end }
+        end
+    end
+    showList("mangaonline", items)
+end
+
+function Plugin:showSettings()
+    showList("Impostazioni", {
+        { text = "Fonti", action = function(menu) UI:close(menu); self:showSources() end },
+        { text = "Informazioni", action = function() self:showAbout() end },
+        { text = "Aggiornamenti", action = function(menu) UI:close(menu); self:showUpdates() end },
+    }, function() self:showHome() end)
+end
+
+function Plugin:showUpdates()
+    showList("Aggiornamenti", {
+        { text = "Controlla su GitHub", action = function() self:checkUpdates() end },
+    }, function() self:showSettings() end)
+end
+
+function Plugin:addToMainMenu(items)
+    local menu = self:menuItems()
     if not self.ui.document and addFileManagerTab(items, menu, mangaMenuIcon(self.path)) then return end
     items.mangaonline = {
         text = "mangaonline", sorting_hint = "more_tools", sub_item_table = menu,

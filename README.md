@@ -15,12 +15,13 @@ Plugin non ufficiale per [KOReader](https://github.com/koreader/koreader) che pe
 ## Impostazioni
 
 - **Fonti** gestisce i cataloghi compatibili con MangaWorld.
+- **‹ Indietro** torna al menu precedente del plugin.
 - **Informazioni** mostra autore, versione e data della build.
 - **Aggiornamenti → Controlla su GitHub** installa le nuove release stabili dopo conferma. Installa manualmente la v0.4.8 per aggiungere questa funzione.
 
 ## Installazione
 
-1. Scarica [`mangaonline-v0.4.8.koplugin.zip`](https://github.com/massimomichelotti90-byte/mangaonline/releases/latest) dalla sezione **Releases** oppure usa la cartella `mangaonline.koplugin` di questo repository.
+1. Scarica [`mangaonline-v0.4.9.koplugin.zip`](https://github.com/massimomichelotti90-byte/mangaonline/releases/latest) dalla sezione **Releases** oppure usa la cartella `mangaonline.koplugin` di questo repository.
 2. Copia la cartella `mangaonline.koplugin` nella directory `plugins` della tua installazione di KOReader. Se aggiorni una versione precedente, sostituisci la cartella esistente.
 3. Riavvia KOReader. Nel browser dei file, apri la scheda con l’icona a riquadri nella barra superiore. Durante la lettura, apri **Strumenti → mangaonline**.
 

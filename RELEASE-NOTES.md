@@ -1,11 +1,11 @@
-# mangaonline v0.4.8
+# mangaonline v0.4.9
 
-## Novità dalla v0.4.5
+## Novità dalla v0.4.8
 
-- **Fonti.** In Impostazioni puoi aggiungere, modificare, disattivare, riattivare e rimuovere cataloghi compatibili con MangaWorld. MangaWorld è preconfigurata. I preferiti e i download sono separati per fonte. Rimuovere una fonte lascia i CBZ sul dispositivo.
-- **Informazioni.** Mostra il nome del plugin, l’autore maxmike90, la versione installata e la data della build.
-- **Aggiornamenti.** Controlla l’ultima release stabile di GitHub, chiede conferma prima di scaricarla e verifica lo SHA-256 dello ZIP. Durante l’installazione conserva una copia della versione precedente e propone di riavviare KOReader.
+- **‹ Indietro** torna al menu precedente nelle impostazioni, nella gestione delle fonti e negli elenchi di navigazione del plugin.
+- Durante l’aggiunta di una fonte, puoi tornare al campo precedente e ritrovare i valori già compilati.
+- Tornando dai capitoli all’elenco delle serie o ai risultati di ricerca, mangaonline riusa l’elenco già caricato.
 
-## Installazione
+## Aggiornamento
 
-Per attivare il menu Aggiornamenti, installa la v0.4.8 una volta manualmente. Estrai lo ZIP allegato, sostituisci la cartella `mangaonline.koplugin` dentro `plugins` e riavvia KOReader. Da questa build puoi usare **Impostazioni → Aggiornamenti → Controlla su GitHub** per le release successive.
+Dalla v0.4.8, apri **Impostazioni → Aggiornamenti → Controlla su GitHub**, scegli **Installa** e riavvia KOReader. Lo ZIP allegato è disponibile anche per l’installazione manuale.
