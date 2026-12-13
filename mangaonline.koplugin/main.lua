@@ -757,12 +757,15 @@ local function newCatalog(source, ui)
         local opened = {}
         for _, reading in ipairs(history) do
             local slug = self:managedChapter(reading.file)
-            if slug and not opened[slug] then
+            if slug and not opened[slug] and lfs.attributes(reading.file, "mode") == "file" then
                 opened[slug] = { file = reading.file, time = reading.time or 0 }
             end
         end
         for slug, reading in pairs(stored) do
-            if not opened[slug] or reading.time >= opened[slug].time then opened[slug] = reading end
+            if reading.file and lfs.attributes(reading.file, "mode") == "file"
+                and (not opened[slug] or reading.time >= opened[slug].time) then
+                opened[slug] = reading
+            end
         end
         local entries = opened
         if favorites_only then
@@ -781,8 +784,7 @@ local function newCatalog(source, ui)
         for slug, entry in pairs(entries) do
             local reading = favorites_only and entry.reading or entry
             local download = latest[slug]
-            local resume = reading.file and lfs.attributes(reading.file, "mode") == "file" and reading.file or nil
-            if not resume and not reading.chapter and download then resume = download.file end
+            local resume = reading.file
             local old = stored[slug] or {}
             local label = reading.label
             if not label and resume then
@@ -798,9 +800,6 @@ local function newCatalog(source, ui)
                 cover = download and DocSettings:findCustomCoverFile(download.file),
                 details = favorites_only and function(back)
                     self:showFavorite(entry.path, nil, back)
-                end,
-                reopen = source.enabled and reading.chapter and function(dialog)
-                    self:readChapter(reading.chapter, dialog, reading.label, reading.title, true)
                 end,
             }
         end
@@ -1212,7 +1211,10 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
         return a.source < b.source
     end)
 
-    local ButtonDialog = require("ui/widget/buttondialog")
+    local Blitbuffer = require("ffi/blitbuffer")
+    local ButtonTable = require("ui/widget/buttontable")
+    local FocusManager = require("ui/widget/focusmanager")
+    local Frame = require("ui/widget/container/framecontainer")
     local Button = require("ui/widget/button")
     local VerticalGroup = require("ui/widget/verticalgroup")
     local Center = require("ui/widget/container/centercontainer")
@@ -1221,16 +1223,51 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
     local Text = require("ui/widget/textboxwidget")
     local Font = require("ui/font")
     local Geom = require("ui/geometry")
-    local Screen = require("device").screen
-    local width = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.9)
-    local column = math.floor(width * 0.41)
-    local height = math.floor(math.min(column * 1.35, Screen:getHeight() * 0.30))
+    local Device = require("device")
+    local Screen = Device.screen
+    local ShelfScreen = FocusManager:extend{ covers_fullscreen = true, modal = true }
+    local width, screen_height = Screen:getWidth(), Screen:getHeight()
+    local inset = Screen:scaleBySize(12)
+    local column = math.floor((width - 3 * inset) / 2)
+    local label_height = Screen:scaleBySize(38)
     local columns = 2
     local per_page = columns * 2
     local pages = math.max(1, math.ceil(#cards / per_page))
     local function showPage(page)
-        local dialog
-        local rows, nav, focus_rows = {}, {}, {}
+        local screen
+        local function back()
+            UI:close(screen)
+            if favorites_only then self:showShelf(false, home_page) else self:showHome() end
+            return true
+        end
+        local controls = {{
+            { text = "‹ Precedente", enabled = page > 1, callback = function()
+                UI:close(screen)
+                showPage(page - 1)
+            end },
+            { text = "Indietro", callback = back },
+            { text = "Successiva ›", enabled = page < pages, callback = function()
+                UI:close(screen)
+                showPage(page + 1)
+            end },
+        }}
+        if not favorites_only then
+            table.insert(controls, 1, {{
+                text = "Preferiti", callback = function()
+                    UI:close(screen)
+                    self:showShelf(true, 1, page)
+                end,
+            }})
+        end
+        local footer = ButtonTable:new{ width = width, buttons = controls, zero_sep = true }
+        local title = Text:new{
+            text = heading .. " · " .. page .. "/" .. pages,
+            width = width, face = Font:getFace("tfont"), alignment = "center",
+        }
+        local header = Center:new{ dimen = Geom:new{ w = width, h = title:getSize().h + 2 * inset }, title }
+        local body_height = screen_height - header:getSize().h - footer:getSize().h
+        local height = math.max(1, math.floor(math.min(column * 1.4, body_height / 2 - label_height - 2 * inset)))
+        local rows, focus_rows = {}, {}
         local first = (page - 1) * per_page + 1
         for i = first, math.min(page * per_page, #cards) do
             local row_index = math.floor((i - first) / columns) + 1
@@ -1243,7 +1280,7 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
             local picture
             if card.cover and lfs.attributes(card.cover, "mode") == "file" then
                 picture = Image:new{
-                    file = card.cover, width = column - 8, height = height, scale_factor = 0,
+                    file = card.cover, width = column - inset, height = height, scale_factor = 0,
                 }
             else
                 picture = Text:new{
@@ -1256,15 +1293,14 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
             local button = Button:new{
                 text = title, width = column - 8, callback = function()
                     if card.details then
-                        UI:close(dialog)
+                        UI:close(screen)
                         card.details(function() self:showShelf(true, page, home_page) end)
-                    elseif card.file then
-                        UI:close(dialog)
+                    elseif lfs.attributes(card.file, "mode") == "file" then
+                        UI:close(screen)
                         require("apps/reader/readerui"):showReader(card.file)
-                    elseif card.reopen then
-                        card.reopen(dialog)
                     else
-                        UI:show(Info:new{ text = "Capitolo non disponibile" })
+                        UI:close(screen)
+                        self:showShelf(false, page)
                     end
                 end,
             }
@@ -1274,43 +1310,34 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
             }
             table.insert(focus_rows[row_index], button)
         end
-        if page > 1 then
-            nav[#nav + 1] = { text = "‹ Precedente", callback = function()
-                UI:close(dialog); showPage(page - 1)
-            end }
+        local body
+        if #rows == 0 then
+            body = Text:new{
+                text = favorites_only and "Non hai ancora aggiunto serie ai preferiti"
+                    or "Apri una serie per ritrovarla qui",
+                width = width - 2 * inset, face = Font:getFace("smallinfofont"), alignment = "center",
+            }
+        else
+            body = VerticalGroup:new(rows)
         end
-        nav[#nav + 1] = { text = "Indietro", callback = function()
-            UI:close(dialog)
-            if favorites_only then self:showShelf(false, home_page) else self:showHome() end
-        end }
-        if page < pages then
-            nav[#nav + 1] = { text = "Successiva ›", callback = function()
-                UI:close(dialog); showPage(page + 1)
-            end }
-        end
-        local controls = { nav }
-        if not favorites_only then
-            table.insert(controls, 1, {
-                { text = "Preferiti", callback = function()
-                    UI:close(dialog)
-                    self:showShelf(true, 1, page)
-                end },
-            })
-        end
-        local title = heading .. " · " .. page .. "/" .. pages
-        if #cards == 0 then
-            title = heading .. "\n" .. (favorites_only and "Non hai ancora aggiunto serie ai preferiti"
-                or "Apri una serie per ritrovarla qui")
-        end
-        dialog = ButtonDialog:new{
-            title = title,
-            width = width, title_align = "center", _added_widgets = #rows > 0 and rows or nil,
-            buttons = controls,
+        local layout = VerticalGroup:new{
+            header,
+            Center:new{ dimen = Geom:new{ w = width, h = body_height }, body },
+            footer,
         }
-        for i = #focus_rows, 1, -1 do
-            table.insert(dialog.layout, 1, focus_rows[i])
+        screen = ShelfScreen:new{
+            layout = focus_rows,
+            onClose = back,
+            onShow = function(widget) UI:setDirty(widget, "ui") end,
+            onCloseWidget = function() UI:setDirty(nil, "ui") end,
+            Frame:new{ padding = 0, bordersize = 0, background = Blitbuffer.COLOR_WHITE, layout },
+        }
+        if Device:hasKeys() then
+            screen.key_events.Close = { { Device.input.group.Back } }
         end
-        UI:show(dialog)
+        screen:mergeLayoutInVertical(footer)
+        screen:refocusWidget()
+        UI:show(screen)
     end
     showPage(math.min(start_page or 1, pages))
 end
