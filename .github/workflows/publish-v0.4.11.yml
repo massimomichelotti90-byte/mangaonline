@@ -1,0 +1,39 @@
+name: Publish mangaonline v0.4.11
+on:
+  push:
+    branches: [release-v0.4.11]
+    paths: [.github/workflows/publish-v0.4.11.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 95efe362001745c7e9257924702f258b624b7e9b
+          persist-credentials: false
+      - name: Validate Lua and build ZIP
+        run: |
+          set -euo pipefail
+          if ! command -v luac5.1 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lua5.1
+          fi
+          for script in mangaonline.koplugin/*.lua; do
+            luac5.1 -p "$script"
+          done
+          grep -F 'version = "0.4.11"' mangaonline.koplugin/_meta.lua
+          zip -q -r mangaonline-v0.4.11.koplugin.zip LICENSE mangaonline.koplugin
+          unzip -t mangaonline-v0.4.11.koplugin.zip
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - **Home e Preferiti a schermo intero**, con quattro copertine per pagina e comandi di navigazione in basso.
+          - **Home filtrata sulle letture**. Una serie compare quando almeno un capitolo già aperto è ancora presente sul dispositivo. Quando elimini l’ultimo di quei capitoli, la serie sparisce dalla Home.
+          - Le serie salvate restano accessibili dai **Preferiti** anche dopo l’eliminazione dei file locali.
+          NOTES
+          gh release create v0.4.11 mangaonline-v0.4.11.koplugin.zip --target 95efe362001745c7e9257924702f258b624b7e9b --title "mangaonline v0.4.11" --notes-file "${RUNNER_TEMP}/notes.md" --latest
