@@ -1,0 +1,31 @@
+name: Publish mangaonline v0.4.10
+on:
+  push:
+    branches: [release-v0.4.10]
+    paths: [.github/workflows/publish-v0.4.10.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1a676ea0d6d82ab946ddbb56d096799de62bbb87
+          persist-credentials: false
+      - name: Package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          grep -F 'version = "0.4.10"' mangaonline.koplugin/_meta.lua
+          zip -q mangaonline-v0.4.10.koplugin.zip LICENSE mangaonline.koplugin/
+          zip -q -r mangaonline-v0.4.10.koplugin.zip mangaonline.koplugin
+          unzip -t mangaonline-v0.4.10.koplugin.zip
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - Nuova **Home** nel menu di mangaonline, con le serie aperte di recente e quattro copertine per pagina.
+          - La Home usa la copertina associata all’ultimo download e riapre l’ultimo capitolo in lettura.
+          - Nuovo pulsante **Preferiti** nella Home, con la stessa griglia e accesso alla scheda di ogni serie salvata.
+          - Il pacchetto ZIP è disponibile da **Impostazioni → Aggiornamenti** in KOReader.
+          NOTES
+          gh release create v0.4.10 mangaonline-v0.4.10.koplugin.zip --target 1a676ea0d6d82ab946ddbb56d096799de62bbb87 --title "mangaonline v0.4.10" --notes-file "${RUNNER_TEMP}/notes.md" --latest
