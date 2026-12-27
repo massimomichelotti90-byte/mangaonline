@@ -1,0 +1,39 @@
+name: Publish mangaonline v0.4.12
+on:
+  push:
+    branches: [release-v0.4.12]
+    paths: [.github/workflows/publish-v0.4.12.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e1f4674aa4ccc30f0eb5a907b1c42d2c82f7d471
+          persist-credentials: false
+      - name: Validate Lua and build ZIP
+        run: |
+          set -euo pipefail
+          if ! command -v luac5.1 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lua5.1
+          fi
+          for script in mangaonline.koplugin/*.lua; do
+            luac5.1 -p "$script"
+          done
+          grep -F 'version = "0.4.12"' mangaonline.koplugin/_meta.lua
+          zip -q -r mangaonline-v0.4.12.koplugin.zip LICENSE mangaonline.koplugin
+          unzip -t mangaonline-v0.4.12.koplugin.zip
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - **Elenco capitoli dalla Home**. Tocca il titolo di una serie per vedere i capitoli della fonte e distinguere quelli letti, scaricati o da scaricare. Offline puoi consultare i capitoli salvati sul dispositivo.
+          - **Gestione dei capitoli**. Tocca un capitolo per scaricarlo e aprirlo, aprire la copia locale, segnarlo come letto o non letto oppure eliminarlo dal dispositivo dopo conferma. Lo stato di lettura viene conservato.
+          - **Impostazioni → Eliminazione automatica**. Disattiva questa opzione per conservare i capitoli precedenti quando passi al successivo. Il download automatico continua a funzionare. Per impostazione predefinita la cancellazione è attiva.
+          NOTES
+          gh release create v0.4.12 mangaonline-v0.4.12.koplugin.zip --target e1f4674aa4ccc30f0eb5a907b1c42d2c82f7d471 --title "mangaonline v0.4.12" --notes-file "${RUNNER_TEMP}/notes.md" --latest
