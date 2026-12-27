@@ -55,6 +55,11 @@ local function prompt(title, button, callback, initial, back)
 end
 
 local libraryHistoryKey = "mangaonline_home_history"
+local autoDeletePreviousKey = "mangaonline_auto_delete_previous"
+
+local function autoDeletePrevious()
+    return G_reader_settings:readSetting(autoDeletePreviousKey) ~= false
+end
 
 local function rememberHome(source, slug, file, title, label, chapter)
     local history = G_reader_settings:readSetting(libraryHistoryKey) or {}
@@ -543,8 +548,7 @@ local function newCatalog(source, ui)
         return actual_path and actual_path == ffiUtil.realpath(expected)
     end
 
-    local function seriesNavigation(path)
-        local series = path:match("^(.-)/read/")
+    local function seriesChapters(series)
         local prefix = series .. "/read/"
         local html = get(site .. series, 4 * 1024 * 1024)
         local chapters, seen = {}, {}
@@ -556,12 +560,18 @@ local function newCatalog(source, ui)
                 local classes = " " .. (attribute(" " .. attrs, "class") or "") .. " "
                 if label == "Primo capitolo" then first = target end
                 if label == "Ultimo capitolo" then last = target end
-                if classes:find("%sch%s") and not seen[target] then
+                if (classes:find("%sch%s") or label:match("^[Vv]ol") or label:match("^[Cc]apitolo%s+%d"))
+                    and not seen[target] then
                     chapters[#chapters + 1] = { path = target, label = label }
                     seen[target] = true
                 end
             end
         end
+        return chapters, first, last
+    end
+
+    local function seriesNavigation(path)
+        local chapters, first, last = seriesChapters(path:match("^(.-)/read/"))
         if #chapters == 0 then return end
         local left, right = chapters[1].path, chapters[#chapters].path
         local direction
@@ -578,6 +588,158 @@ local function newCatalog(source, ui)
                 return following and following.path, following and following.label, prior and prior.path
             end
         end
+    end
+
+    local completed_key = "mangaonline_completed" .. suffix
+
+    local function setCompleted(slug, id, read)
+        local finished = G_reader_settings:readSetting(completed_key) or {}
+        finished[slug] = finished[slug] or {}
+        if finished[slug][id] == read then return end
+        finished[slug][id] = read
+        G_reader_settings:saveSetting(completed_key, finished)
+        G_reader_settings:flush()
+    end
+
+    function Manga:markCompleted(slug, id)
+        setCompleted(slug, id, true)
+    end
+
+    local function chapterState(file, read)
+        if read then return file and "Letto · Offline" or "Letto · Da riscaricare" end
+        return file and "Scaricato" or "Da scaricare"
+    end
+
+    function Manga:showChapters(slug, known_path, title, screen, back)
+        local local_files = {}
+        if lfs.attributes(library, "mode") ~= "directory" then
+            UI:close(screen)
+            back()
+            return
+        end
+        for name in lfs.dir(library) do
+            local file = library .. "/" .. name
+            local series_slug, id = self:managedChapter(file)
+            if series_slug == slug and lfs.attributes(file, "mode") == "file" then
+                local_files[id] = file
+            end
+        end
+        local loadSource
+        local function display(chapters, offline)
+            local items = {}
+            if offline and source.enabled then
+                items[1] = {
+                    text = "Carica tutti i capitoli dalla fonte",
+                    action = function(menu)
+                        screen = menu
+                        loadSource()
+                    end,
+                }
+            end
+            local finished = (G_reader_settings:readSetting(completed_key) or {})[slug] or {}
+            for _, chapter in ipairs(chapters) do
+                local id = chapter.id or chapter.path:match("/read/([^/]+)$")
+                local file = local_files[id]
+                local read = finished[id]
+                if file and read == nil then
+                    local settings = DocSettings:open(file)
+                    local summary = settings:readSetting("summary") or {}
+                    read = summary.status == "complete" or settings:readSetting("percent_finished") == 1
+                end
+                local item = { text = chapter.label .. " · " .. chapterState(file, read) }
+                item.action = function(menu)
+                    local dialog
+                    local function refresh()
+                        item.text = chapter.label .. " · " .. chapterState(file, read)
+                        menu:updateItems()
+                    end
+                    local function open()
+                        UI:close(dialog)
+                        if chapter.path then
+                            self:readChapter(chapter.path, menu, chapter.label, title, true)
+                        elseif file and lfs.attributes(file, "mode") == "file" then
+                            UI:close(menu)
+                            openBook(file)
+                        else
+                            UI:show(Info:new{ text = "Capitolo non disponibile offline." })
+                        end
+                    end
+                    local function toggleRead()
+                        UI:close(dialog)
+                        read = not read
+                        setCompleted(slug, id, read)
+                        refresh()
+                    end
+                    local function deleteFile()
+                        UI:close(dialog)
+                        if self.ui.document and hasChapterFile(self.ui.document.file, file) then
+                            UI:show(Info:new{ text = "Chiudi il capitolo prima di eliminarlo." })
+                            return
+                        end
+                        UI:show(Confirm:new{
+                            text = "Eliminare dal dispositivo «" .. title .. " · " .. chapter.label .. "»?",
+                            ok_text = "Elimina",
+                            ok_callback = function()
+                                if read then setCompleted(slug, id, true) end
+                                if lfs.attributes(file, "mode") == "file" and not os.remove(file) then
+                                    UI:show(Info:new{ text = "Impossibile eliminare il capitolo." })
+                                    return
+                                end
+                                local_files[id] = nil
+                                file = nil
+                                if offline then
+                                    for index, row in ipairs(menu.item_table) do
+                                        if row == item then
+                                            table.remove(menu.item_table, index)
+                                            break
+                                        end
+                                    end
+                                end
+                                refresh()
+                            end,
+                        })
+                    end
+                    local buttons = {
+                        {{ text = file and "Apri" or "Scarica e apri", callback = open }},
+                        {{ text = read and "Segna come non letto" or "Segna come letto", callback = toggleRead }},
+                    }
+                    if file then
+                        buttons[#buttons + 1] = {{ text = "Elimina dal dispositivo", callback = deleteFile }}
+                    end
+                    buttons[#buttons + 1] = {{ text = "Indietro", callback = function() UI:close(dialog) end }}
+                    dialog = require("ui/widget/buttondialog"):new{
+                        title = chapter.label, buttons = buttons,
+                    }
+                    UI:show(dialog)
+                end
+                items[#items + 1] = item
+            end
+            if #items == 0 then
+                UI:show(Info:new{ text = "Nessun capitolo disponibile." })
+                return
+            end
+            UI:close(screen)
+            showList(title .. (offline and " · Offline" or ""), items, back)
+        end
+        loadSource = function()
+            online("Carico i capitoli…", function()
+                local chapters = seriesChapters(known_path or resolveSeries(slug))
+                return function() display(chapters) end
+            end)
+        end
+        if source.enabled and Network:isConnected() then
+            loadSource()
+            return
+        end
+        local chapters = {}
+        for id, file in pairs(local_files) do
+            local label = file:match(" %- (Capitolo [%d.%-]+) %[[%w%-]+%]%.cbz$") or "Capitolo " .. id
+            chapters[#chapters + 1] = { label = label, id = id, path = known_path and known_path .. "/read/" .. id }
+        end
+        table.sort(chapters, function(a, b)
+            return (tonumber(a.label:match("[%d.]+")) or 0) > (tonumber(b.label:match("[%d.]+")) or 0)
+        end)
+        display(chapters, true)
     end
 
     function Manga:advanceChapter(file, slug, id)
@@ -645,7 +807,7 @@ local function newCatalog(source, ui)
                     rememberChapter(next_path, next_file, next_label, current and current.title, path, navigation)
                     -- Remove only the chapter through which the reader entered this sequence,
                     -- and only when MangaWorld still identifies it as the immediate predecessor.
-                    if current and previous_path and current.previous == previous_path then
+                    if autoDeletePrevious() and current and previous_path and current.previous == previous_path then
                         local previous_file = chapterFile(previous_path)
                         if previous_file and previous_file ~= file and previous_file ~= next_file
                             and lfs.attributes(previous_file, "mode") == "file" then
@@ -798,6 +960,10 @@ local function newCatalog(source, ui)
                 subtitle = volume or (label and label:match("([Cc]apitolo%s+[%d.%-]+)")) or label,
                 file = resume, source = source.name, time = reading.time,
                 cover = download and DocSettings:findCustomCoverFile(download.file),
+                chapters = function(screen, back)
+                    local series = old.chapter and old.chapter:match("^(.-)/read/")
+                    self:showChapters(slug, series, reading.title or old.title or slug:gsub("-", " "), screen, back)
+                end,
                 details = favorites_only and function(back)
                     self:showFavorite(entry.path, nil, back)
                 end,
@@ -1063,6 +1229,7 @@ function Plugin:init()
                     or self.reader_catalog.media ~= catalog.media then
                     self.reader_catalog = catalog
                 end
+                self.reader_catalog:markCompleted(slug, id)
                 self.reader_catalog:advanceChapter(file, slug, id)
                 return true
             end
@@ -1295,12 +1462,8 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                     if card.details then
                         UI:close(screen)
                         card.details(function() self:showShelf(true, page, home_page) end)
-                    elseif lfs.attributes(card.file, "mode") == "file" then
-                        UI:close(screen)
-                        require("apps/reader/readerui"):showReader(card.file)
                     else
-                        UI:close(screen)
-                        self:showShelf(false, page)
+                        card.chapters(screen, function() self:showShelf(false, page) end)
                     end
                 end,
             }
@@ -1358,6 +1521,15 @@ end
 function Plugin:showSettings()
     showList("Impostazioni", {
         { text = "Fonti", action = function(menu) UI:close(menu); self:showSources() end },
+        {
+            text = "Eliminazione automatica · " .. (autoDeletePrevious() and "Attiva" or "Disattiva"),
+            action = function(menu)
+                G_reader_settings:saveSetting(autoDeletePreviousKey, not autoDeletePrevious())
+                G_reader_settings:flush()
+                UI:close(menu)
+                self:showSettings()
+            end,
+        },
         { text = "Informazioni", action = function() self:showAbout() end },
         { text = "Aggiornamenti", action = function(menu) UI:close(menu); self:showUpdates() end },
     }, function() self:showHome() end)
