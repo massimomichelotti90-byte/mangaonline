@@ -1238,7 +1238,8 @@ function Plugin:showSources()
     }
     for index, source in ipairs(settings.sources) do
         items[#items + 1] = {
-            text = checkbox(source.name, source.enabled),
+            text = source.name,
+            mandatory = source.enabled and "☑" or "☐",
             action = function(menu)
                 UI:close(menu)
                 self:editSource(settings, index)
@@ -1261,7 +1262,7 @@ function Plugin:editSource(settings, index)
         end, source[key])
     end
     showList(source.name, {
-        { text = checkbox("Usa questa fonte", source.enabled), action = function(menu)
+        { text = "Usa questa fonte", mandatory = source.enabled and "☑" or "☐", action = function(menu)
             source.enabled = not source.enabled
             saveSources(settings)
             UI:close(menu)
@@ -1384,27 +1385,35 @@ function Plugin:checkUpdates()
             showNotice("Nessuna versione più recente su GitHub.\nVersione installata  " .. check.installed)
             return
         end
-        UI:show(Confirm:new{
-            text = "Disponibile mangaonline " .. release.tag .. ".\nVersione installata  " .. check.installed,
-            ok_text = "Installa",
-            ok_callback = function()
-                updateTask("Scarico e verifico " .. release.tag .. "…", function()
-                    check.updater.install(self.path, release)
-                end, function()
-                    local Device = require("device")
-                    if Device.canRestart and Device:canRestart() and UI.restartKOReader then
-                        UI:show(Confirm:new{
-                            text = "Aggiornamento installato. Riavviare KOReader?",
-                            ok_text = "Riavvia",
-                            cancel_text = "Più tardi",
-                            ok_callback = function() UI:restartKOReader() end,
-                        })
-                    else
-                        showNotice("Aggiornamento installato. Chiudi e riapri KOReader per usarlo.")
-                    end
-                end)
-            end,
-        })
+        local viewer
+        local function install()
+            viewer:onClose()
+            updateTask("Scarico e verifico " .. release.tag .. "…", function()
+                check.updater.install(self.path, release)
+            end, function()
+                local Device = require("device")
+                if Device.canRestart and Device:canRestart() and UI.restartKOReader then
+                    UI:show(Confirm:new{
+                        text = "Aggiornamento installato. Riavviare KOReader?",
+                        ok_text = "Riavvia",
+                        cancel_text = "Più tardi",
+                        ok_callback = function() UI:restartKOReader() end,
+                    })
+                else
+                    showNotice("Aggiornamento installato. Chiudi e riapri KOReader per usarlo.")
+                end
+            end)
+        end
+        viewer = require("ui/widget/textviewer"):new{
+            title = "  Novità di mangaonline " .. release.tag,
+            text = "Versione installata  " .. check.installed .. "\n\n" .. release.notes,
+            add_default_buttons = false,
+            buttons_table = {{
+                { text = "Annulla", callback = function() viewer:onClose() end },
+                { text = "  Installa", callback = install },
+            }},
+        }
+        UI:show(viewer)
     end)
 end
 
@@ -1423,13 +1432,14 @@ function Plugin:showAbout()
     }, "\n"))
 end
 
+-- Font Awesome glyphs from KOReader's Nerd Fonts fallback.
 function Plugin:menuItems()
     local menu = {
-        { text = "Home", callback = function() self:showShelf() end },
-        { text = "Serie aggiornate", callback = function()
+        { text = "  Home", callback = function() self:showShelf() end },
+        { text = "  Serie aggiornate", callback = function()
             self:chooseSource("Serie aggiornate", function(c, back) c:browse("/", nil, back) end)
         end },
-        { text = "Cerca manga", callback = function()
+        { text = "  Cerca manga", callback = function()
             self:chooseSource("Cerca manga", function(c, back)
                 local function search()
                     prompt("Cerca per titolo", "Cerca", function(query) c:search(query, nil, search) end, nil, back)
@@ -1437,16 +1447,16 @@ function Plugin:menuItems()
                 search()
             end)
         end },
-        { text = "Preferiti", callback = function()
+        { text = "  Preferiti", callback = function()
             self:chooseSource("Preferiti", function(c, back) c:showFavorites(back) end, true)
         end },
-        { text = "Apri un link", callback = function()
+        { text = "  Apri un link", callback = function()
             self:chooseSource("Apri un link", function(c, back) c:openLink(back) end)
         end },
-        { text = "Capitoli scaricati", callback = function()
+        { text = "  Capitoli scaricati", callback = function()
             self:chooseSource("Capitoli scaricati", function(c, back) c:showOffline(back) end, true)
         end },
-        { text = "Impostazioni", callback = function() self:showSettings() end },
+        { text = "  Impostazioni", callback = function() self:showSettings() end },
     }
     local file = self.ui.document and self.ui.document.file
     local catalog, slug = self:catalogForFile(file, true)
@@ -1454,12 +1464,12 @@ function Plugin:menuItems()
         local current = catalog:currentChapter()
         if current and current.file == file and catalog:canFavorite(current) then
             table.insert(menu, 1, {
-                text = "Aggiungi la serie ai preferiti",
+                text = "  Aggiungi la serie ai preferiti",
                 callback = function() catalog:addFavorite(current.series, current.title) end,
             })
         end
         table.insert(menu, 1, {
-            text = "Capitolo successivo",
+            text = "  Capitolo successivo",
             callback = function()
                 local active, active_slug, active_id = self:catalogForFile(file, true)
                 if active then
@@ -1474,7 +1484,7 @@ function Plugin:menuItems()
         })
         local series = current and current.file == file and current.series
         table.insert(menu, 1, {
-            text = "Scarica la copertina della serie",
+            text = "  Scarica la copertina della serie",
             enabled_func = function() return not DocSettings:findCustomCoverFile(file) end,
             callback = function() catalog:downloadCurrentCover(file, slug, series) end,
         })
@@ -1638,9 +1648,10 @@ end
 
 function Plugin:showSettings()
     showList("Impostazioni", {
-        { text = "Fonti", action = function(menu) UI:close(menu); self:showSources() end },
+        { text = "  Fonti", action = function(menu) UI:close(menu); self:showSources() end },
         {
-            text = checkbox("Eliminazione automatica", autoDeletePrevious()),
+            text = "  Eliminazione automatica",
+            mandatory = autoDeletePrevious() and "☑" or "☐",
             action = function(menu)
                 G_reader_settings:saveSetting(autoDeletePreviousKey, not autoDeletePrevious())
                 G_reader_settings:flush()
@@ -1648,14 +1659,14 @@ function Plugin:showSettings()
                 self:showSettings()
             end,
         },
-        { text = "Informazioni", action = function() self:showAbout() end },
-        { text = "Aggiornamenti", action = function(menu) UI:close(menu); self:showUpdates() end },
+        { text = "  Informazioni", action = function() self:showAbout() end },
+        { text = "  Aggiornamenti", action = function(menu) UI:close(menu); self:showUpdates() end },
     }, function() self:showHome() end)
 end
 
 function Plugin:showUpdates()
     showList("Aggiornamenti", {
-        { text = "Controlla su GitHub", action = function() self:checkUpdates() end },
+        { text = "  Controlla su GitHub", action = function() self:checkUpdates() end },
     }, function() self:showSettings() end)
 end
 

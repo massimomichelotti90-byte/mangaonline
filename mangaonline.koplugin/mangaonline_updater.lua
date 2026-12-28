@@ -81,6 +81,19 @@ local function version(value)
     if a then return { tonumber(a), tonumber(b), tonumber(c) } end
 end
 
+local function releaseNotes(body)
+    if type(body) ~= "string" or not body:find("%S") then
+        return "Per questa versione non sono state pubblicate note di aggiornamento."
+    end
+    local lines = {}
+    for line in (body:gsub("\r\n?", "\n") .. "\n"):gmatch("(.-)\n") do
+        line = line:gsub("^#+%s+", ""):gsub("^%s*[%-%*%+]%s+", "• ")
+        line = line:gsub("%*%*(.-)%*%*", "%1"):gsub("`([^`]+)`", "%1")
+        lines[#lines + 1] = line
+    end
+    return table.concat(lines, "\n")
+end
+
 function Updater.check(installed)
     local current = assert(version(installed), "Versione installata non riconosciuta.")
     local release = json.decode(get(latest, 512 * 1024))
@@ -100,7 +113,8 @@ function Updater.check(installed)
             local digest = type(asset.digest) == "string" and asset.digest:match("^sha256:(%x+)$")
             assert(digest and #digest == 64 and type(asset.size) == "number"
                 and asset.size > 0 and asset.size <= max_zip, "Il pacchetto della release non è verificabile.")
-            return { tag = tag, url = url, digest = digest:lower(), size = asset.size }
+            return { tag = tag, url = url, digest = digest:lower(), size = asset.size,
+                notes = releaseNotes(release.body) }
         end
     end
     error("ZIP installabile non trovato nella release " .. tag .. ".")
