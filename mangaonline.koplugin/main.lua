@@ -17,6 +17,10 @@ local http = require("socket.http")
 local socketutil = require("socketutil")
 local util = require("util")
 
+local function checkbox(label, checked)
+    return (checked and "☑ " or "☐ ") .. label
+end
+
 local function showList(title, items, back)
     local rows = {}
     if back then
@@ -610,6 +614,108 @@ local function newCatalog(source, ui)
         return file and "Scaricato" or "Da scaricare"
     end
 
+    local function selectChapters(entries, parent)
+        local rows = {}
+        local download = {}
+        local select_all = {}
+        local count = 0
+        local function refresh(menu)
+            count = 0
+            local available = 0
+            for _, row in ipairs(rows) do
+                if row.file then
+                    row.text = row.chapter.label .. " · Scaricato"
+                else
+                    available = available + 1
+                    if row.selected then count = count + 1 end
+                    row.text = checkbox(row.chapter.label, row.selected)
+                end
+            end
+            download.text = "Scarica (" .. count .. ")"
+            select_all.text = count > 0 and count == available and "Deseleziona tutti" or "Seleziona tutti"
+            if menu then menu:updateItems() end
+            return available
+        end
+        for _, entry in ipairs(entries) do
+            local row = { chapter = entry.chapter, file = entry.file, update = entry.update }
+            row.action = function(menu)
+                if row.file then return end
+                row.selected = not row.selected
+                refresh(menu)
+            end
+            rows[#rows + 1] = row
+        end
+        select_all.action = function(menu)
+            local select = false
+            for _, row in ipairs(rows) do
+                if not row.file and not row.selected then select = true end
+            end
+            for _, row in ipairs(rows) do row.selected = select and not row.file end
+            refresh(menu)
+        end
+        download.action = function(menu)
+            if count == 0 then
+                UI:show(Info:new{ text = "Seleziona almeno un capitolo." })
+                return
+            end
+            local queue = {}
+            for i = #rows, 1, -1 do
+                if rows[i].selected then queue[#queue + 1] = rows[i] end
+            end
+            local index, completed = 1, 0
+            local stopped = false
+            local function finish()
+                parent:updateItems()
+                local left = refresh(menu)
+                if left == 0 then UI:close(menu) end
+                local message = ("Disponibili offline · %d su %d"):format(completed, #queue)
+                if stopped then message = "Download interrotto. " .. message end
+                if count > 0 then message = message .. "\nI capitoli mancanti restano selezionati." end
+                UI:show(Info:new{ text = message })
+            end
+            local function step()
+                if stopped or index > #queue then return finish() end
+                local row = queue[index]
+                local chapter = row.chapter
+                local progress = require("ui/widget/buttondialog"):new{
+                    title = ("Scarico %d di %d · %s"):format(index, #queue, chapter.label),
+                    dismissable = false,
+                    buttons = {{ { text = "Interrompi", callback = function() stopped = true end } }},
+                }
+                UI:show(progress)
+                UI:scheduleIn(0.15, function()
+                    if not stopped then
+                        local ok, file = pcall(function()
+                            local existing = chapterFile(chapter.path)
+                            if lfs.attributes(existing, "mode") == "file" then return existing end
+                            return downloadChapter(chapter.path, chapter.label)
+                        end)
+                        if ok then
+                            row.file, row.selected = file, false
+                            row.update(file)
+                            completed = completed + 1
+                        else
+                            logger.warn("mangaonline: download", chapter.label, file)
+                            if not Network:isConnected() then stopped = true end
+                        end
+                    end
+                    UI:close(progress)
+                    index = index + 1
+                    step()
+                end)
+            end
+            Network:runWhenOnline(step)
+        end
+        if refresh() == 0 then
+            UI:show(Info:new{ text = "Tutti i capitoli sono già disponibili offline." })
+            return
+        end
+        local items = { download, select_all }
+        for _, row in ipairs(rows) do items[#items + 1] = row end
+        if #rows > 8 then items[#items + 1] = download end
+        showList("Seleziona capitoli", items, function() parent:updateItems() end)
+    end
+
     function Manga:showChapters(slug, known_path, title, screen, back)
         local local_files = {}
         if lfs.attributes(library, "mode") ~= "directory" then
@@ -627,6 +733,13 @@ local function newCatalog(source, ui)
         local loadSource
         local function display(chapters, offline)
             local items = {}
+            local entries = {}
+            if not offline and #chapters > 0 then
+                items[1] = {
+                    text = "Seleziona capitoli",
+                    action = function(menu) selectChapters(entries, menu) end,
+                }
+            end
             if offline and source.enabled then
                 items[1] = {
                     text = "Carica tutti i capitoli dalla fonte",
@@ -647,6 +760,12 @@ local function newCatalog(source, ui)
                     read = summary.status == "complete" or settings:readSetting("percent_finished") == 1
                 end
                 local item = { text = chapter.label .. " · " .. chapterState(file, read) }
+                local entry = { chapter = chapter, file = file }
+                entry.update = function(path)
+                    file, entry.file, local_files[id] = path, path, path
+                    item.text = chapter.label .. " · " .. chapterState(file, read)
+                end
+                entries[#entries + 1] = entry
                 item.action = function(menu)
                     local dialog
                     local function refresh()
@@ -685,8 +804,7 @@ local function newCatalog(source, ui)
                                     UI:show(Info:new{ text = "Impossibile eliminare il capitolo." })
                                     return
                                 end
-                                local_files[id] = nil
-                                file = nil
+                                entry.update(nil)
                                 if offline then
                                     for index, row in ipairs(menu.item_table) do
                                         if row == item then
@@ -1120,7 +1238,7 @@ function Plugin:showSources()
     }
     for index, source in ipairs(settings.sources) do
         items[#items + 1] = {
-            text = source.name .. (source.enabled and " · Attiva" or " · Disattivata"),
+            text = checkbox(source.name, source.enabled),
             action = function(menu)
                 UI:close(menu)
                 self:editSource(settings, index)
@@ -1143,7 +1261,7 @@ function Plugin:editSource(settings, index)
         end, source[key])
     end
     showList(source.name, {
-        { text = source.enabled and "Disattiva fonte" or "Attiva fonte", action = function(menu)
+        { text = checkbox("Usa questa fonte", source.enabled), action = function(menu)
             source.enabled = not source.enabled
             saveSources(settings)
             UI:close(menu)
@@ -1522,7 +1640,7 @@ function Plugin:showSettings()
     showList("Impostazioni", {
         { text = "Fonti", action = function(menu) UI:close(menu); self:showSources() end },
         {
-            text = "Eliminazione automatica · " .. (autoDeletePrevious() and "Attiva" or "Disattiva"),
+            text = checkbox("Eliminazione automatica", autoDeletePrevious()),
             action = function(menu)
                 G_reader_settings:saveSetting(autoDeletePreviousKey, not autoDeletePrevious())
                 G_reader_settings:flush()
