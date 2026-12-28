@@ -1,0 +1,39 @@
+name: Publish mangaonline v0.4.15
+on:
+  push:
+    branches: [release-v0.4.15]
+    paths: [.github/workflows/publish-v0.4.15.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 01eb7f0c93521e7afce8888b48411675d80f394a
+          persist-credentials: false
+      - name: Validate Lua and build ZIP
+        run: |
+          set -euo pipefail
+          if ! command -v luac5.1 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lua5.1
+          fi
+          for script in mangaonline.koplugin/*.lua; do
+            luac5.1 -p "$script"
+          done
+          grep -F 'version = "0.4.15"' mangaonline.koplugin/_meta.lua
+          zip -q -r mangaonline-v0.4.15.koplugin.zip LICENSE mangaonline.koplugin
+          unzip -t mangaonline-v0.4.15.koplugin.zip
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - **Home**. Sotto ogni manga trovi **Continua** per riprendere la lettura e **Capitoli** per aprire l’elenco sulla pagina del capitolo in corso.
+          - **Preferiti**. La nuova griglia mostra quattro serie per pagina, con gli stessi pulsanti della Home. Se non hai capitoli scaricati, **Inizia** scarica e apre il primo capitolo disponibile.
+          - **Rimuovi dai preferiti**. Puoi togliere una serie dalla griglia dopo aver confermato la scelta. I capitoli scaricati restano sul dispositivo.
+          NOTES
+          gh release create v0.4.15 mangaonline-v0.4.15.koplugin.zip --target 01eb7f0c93521e7afce8888b48411675d80f394a --title "mangaonline v0.4.15" --notes-file "${RUNNER_TEMP}/notes.md" --latest
