@@ -23,9 +23,6 @@ end
 
 local function showList(title, items, back, current_item)
     local rows = {}
-    if back then
-        rows[1] = { text = "‹ Indietro", action = function(menu) UI:close(menu); back() end }
-    end
     for _, item in ipairs(items) do
         rows[#rows + 1] = item
         if item == current_item then rows.current = #rows end
@@ -34,6 +31,12 @@ local function showList(title, items, back, current_item)
     menu = Menu:new{
         title = title,
         item_table = rows,
+        title_bar_left_icon = "back.top",
+        onLeftButtonTap = function()
+            UI:close(menu)
+            if back then back() end
+            return true
+        end,
         is_borderless = true,
         is_popout = false,
         onMenuSelect = function(_, item) item.action(menu) end,
@@ -47,7 +50,7 @@ local function prompt(title, button, callback, initial, back)
         title = title,
         input = initial or "",
         buttons = {{
-            { text = back and "Indietro" or "Annulla", callback = function()
+            { text = "←", callback = function()
                 UI:close(dialog)
                 if back then back() end
             end },
@@ -308,10 +311,10 @@ local function newCatalog(source, ui)
         if data:sub(1, 6) == "GIF87a" or data:sub(1, 6) == "GIF89a" then return "gif" end
     end
 
-    local function applyCover(file, series, reader)
-        if DocSettings:findCustomCoverFile(file) then return end
-        offlineFolder()
-        local prefix = library .. "/cover-" .. assert(series:match("^/manga/(%d+)/"))
+    local function seriesCover(series, cached_only)
+        local id = series and series:match("^/manga/(%d+)/")
+        if not id then return end
+        local prefix = library .. "/cover-" .. id
         local image
         for _, ext in ipairs({ "jpg", "png", "webp" }) do
             if lfs.attributes(prefix .. "." .. ext, "mode") == "file" then
@@ -319,7 +322,9 @@ local function newCatalog(source, ui)
                 break
             end
         end
+        if cached_only then return image end
         if not image then
+            offlineFolder()
             local html = get(site .. series, 4 * 1024 * 1024)
             local url
             for tag in html:gmatch("<meta%s[^>]*>") do
@@ -349,6 +354,12 @@ local function newCatalog(source, ui)
             local renamed, rename_error = os.rename(partial, image)
             if not renamed then os.remove(partial); error(rename_error, 0) end
         end
+        return image
+    end
+
+    local function applyCover(file, series, reader)
+        if DocSettings:findCustomCoverFile(file) then return end
+        local image = assert(seriesCover(series), "Serie non valida.")
         assert(DocSettings:flushCustomCover(file, image), "Impossibile impostare la copertina.")
         if reader and reader.doc_settings then reader.doc_settings:getCustomCoverFile(true) end
         UI:broadcastEvent(Event:new("InvalidateMetadataCache", file))
@@ -803,7 +814,7 @@ local function newCatalog(source, ui)
                     if file then
                         buttons[#buttons + 1] = {{ text = "Elimina dal dispositivo", callback = deleteFile }}
                     end
-                    buttons[#buttons + 1] = {{ text = "Indietro", callback = function() UI:close(dialog) end }}
+                    buttons[#buttons + 1] = {{ text = "←", callback = function() UI:close(dialog) end }}
                     dialog = require("ui/widget/buttondialog"):new{
                         title = chapter.label, buttons = buttons,
                     }
@@ -1057,7 +1068,11 @@ local function newCatalog(source, ui)
                 title = title,
                 subtitle = volume or (label and label:match("([Cc]apitolo%s+[%d.%-]+)")) or label,
                 file = resume, source = source.name, time = reading.time,
-                cover = download and DocSettings:findCustomCoverFile(download.file),
+                cover = (download and DocSettings:findCustomCoverFile(download.file))
+                    or (favorites_only and seriesCover(entry.path, true)),
+                fetch_cover = favorites_only and source.enabled and function()
+                    return seriesCover(entry.path)
+                end,
                 chapters = function(screen, back)
                     local series = entry.path or old.chapter and old.chapter:match("^(.-)/read/")
                     local _, current_id = self:managedChapter(resume)
@@ -1289,7 +1304,7 @@ end
 function Plugin:chooseSource(title, action, include_disabled)
     local items = {}
     local selected
-    local function home() self:showHome() end
+    local function home() self:showShelf() end
     local function picker() showList(title, items, home) end
     for _, source in ipairs(sourceSettings().sources) do
         if source.enabled or include_disabled then
@@ -1398,7 +1413,7 @@ function Plugin:checkUpdates()
             text = "Versione installata  " .. check.installed .. "\n\n" .. release.notes,
             add_default_buttons = false,
             buttons_table = {{
-                { text = "Annulla", callback = function() viewer:onClose() end },
+                { text = "←", callback = function() viewer:onClose() end },
                 { text = "  Installa", callback = install },
             }},
         }
@@ -1413,12 +1428,19 @@ function Plugin:showAbout()
         return
     end
     local metadata = load_metadata()
-    showNotice(table.concat({
+    local viewer
+    viewer = require("ui/widget/textviewer"):new{
+        title = "  Informazioni",
+        text = table.concat({
         metadata.fullname,
         "Autore  " .. metadata.author,
         "Versione installata  " .. metadata.version,
         "Ultimo aggiornamento  " .. metadata.updated,
-    }, "\n"))
+        }, "\n"),
+        add_default_buttons = false,
+        buttons_table = {{ { text = "←", callback = function() viewer:onClose() end } }},
+    }
+    UI:show(viewer)
 end
 
 -- Font Awesome glyphs from KOReader's Nerd Fonts fallback.
@@ -1503,6 +1525,8 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
     local VerticalGroup = require("ui/widget/verticalgroup")
     local Center = require("ui/widget/container/centercontainer")
     local Group = require("ui/widget/horizontalgroup")
+    local HGap = require("ui/widget/horizontalspan")
+    local VGap = require("ui/widget/verticalspan")
     local Image = require("ui/widget/imagewidget")
     local Text = require("ui/widget/textboxwidget")
     local Font = require("ui/font")
@@ -1512,7 +1536,12 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
     local ShelfScreen = FocusManager:extend{ covers_fullscreen = true, modal = true }
     local width, screen_height = Screen:getWidth(), Screen:getHeight()
     local inset = Screen:scaleBySize(12)
+    local border = math.max(1, Screen:scaleBySize(1))
+    local padding = Screen:scaleBySize(7)
+    local gap = Screen:scaleBySize(5)
     local column = math.floor((width - 3 * inset) / 2)
+    local inner = column - 2 * (padding + border)
+    local action_width = math.floor((inner - gap) / 2)
     local columns = 2
     local per_page = columns * 2
     local pages = math.max(1, math.ceil(#cards / per_page))
@@ -1520,7 +1549,7 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
         local screen
         local function back()
             UI:close(screen)
-            if favorites_only and home_page then self:showShelf(false, home_page) else self:showHome() end
+            if favorites_only then self:showShelf(false, home_page) else self:showHome() end
             return true
         end
         local controls = {{
@@ -1528,28 +1557,38 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                 UI:close(screen)
                 showPage(page - 1)
             end },
-            { text = "Indietro", callback = back },
+            { text = "←", callback = back },
             { text = "Successiva ›", enabled = page < pages, callback = function()
                 UI:close(screen)
                 showPage(page + 1)
             end },
         }}
+        local footer = ButtonTable:new{ width = width, buttons = controls, zero_sep = true }
+        local shortcut
         if not favorites_only then
-            table.insert(controls, 1, {{
-                text = "Preferiti", callback = function()
+            shortcut = Button:new{
+                text = "  Preferiti", text_font_size = 17, bordersize = 0,
+                callback = function()
                     UI:close(screen)
                     self:showShelf(true, 1, page)
                 end,
-            }})
+            }
         end
-        local footer = ButtonTable:new{ width = width, buttons = controls, zero_sep = true }
         local title = Text:new{
-            text = heading .. " · " .. page .. "/" .. pages,
-            width = width, face = Font:getFace("tfont"), alignment = "center",
+            text = (favorites_only and "  " or "  ") .. heading .. "   " .. page .. "/" .. pages,
+            width = width - 2 * inset - (shortcut and shortcut:getSize().w or 0),
+            face = Font:getFace("tfont"), alignment = "left",
         }
-        local header = Center:new{ dimen = Geom:new{ w = width, h = title:getSize().h + 2 * inset }, title }
+        local header = Frame:new{
+            bordersize = 0, padding = 0, padding_left = inset, padding_right = inset,
+            padding_top = gap, padding_bottom = gap,
+            Group:new{ title, shortcut },
+        }
         local body_height = screen_height - header:getSize().h - footer:getSize().h
+        local card_height = math.floor((body_height - 3 * inset) / 2)
         local rows, focus_rows = {}, {}
+        local pending_covers = {}
+        local closed = false
         local first = (page - 1) * per_page + 1
         for i = first, math.min(page * per_page, #cards) do
             local row_index = math.floor((i - first) / columns) + 1
@@ -1567,16 +1606,19 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
             local function chapterList()
                 card.chapters(screen, refresh)
             end
-            local title = card.title
-            if card.subtitle then title = title .. " · " .. card.subtitle end
+            if #row > 0 then row[#row + 1] = HGap:new{ width = inset } end
             local label = Button:new{
-                text = title, width = column - 8, callback = chapterList,
-                bordersize = 0, padding_v = Screen:scaleBySize(3),
+                text = card.title, width = inner, callback = chapterList,
+                bordersize = 0, padding_v = 0, text_font_size = 18, text_font_bold = true,
             }
-            local action_width = math.floor((column - 8) / 2)
+            local subtitle = Button:new{
+                text = card.subtitle or (card.file and "In lettura" or "Da iniziare"),
+                width = inner, bordersize = 0, padding_v = 0,
+                text_font_size = 14, text_font_bold = false, callback = chapterList,
+            }
             local resume = Button:new{
                 text = card.file and "  Continua" or "  Inizia",
-                width = action_width, text_font_size = 16,
+                width = action_width, text_font_size = 16, padding_h = gap, padding_v = gap,
                 callback = function()
                     if not card.file then
                         card.start(screen)
@@ -1591,17 +1633,18 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                 end,
             }
             local chapters = Button:new{
-                text = "  Capitoli", width = action_width, text_font_size = 16, callback = chapterList,
+                text = "  Capitoli", width = action_width, text_font_size = 16, padding_h = gap, padding_v = gap, callback = chapterList,
             }
-            local actions = Group:new{ resume, chapters }
-            local controls_height = label:getSize().h + actions:getSize().h
+            local actions = Group:new{ resume, HGap:new{ width = gap }, chapters }
+            local controls_height = label:getSize().h + subtitle:getSize().h + actions:getSize().h + 2 * gap
             table.insert(focus_rows[offset + 1], label)
             table.insert(focus_rows[offset + 2], resume)
             table.insert(focus_rows[offset + 2], chapters)
             local remove
             if favorites_only then
                 remove = Button:new{
-                    text = "  Rimuovi dai preferiti", width = 2 * action_width, text_font_size = 15,
+                    text = "  Rimuovi dai preferiti", width = inner, text_font_size = 15,
+                    bordersize = 0, padding_v = gap, text_font_bold = false,
                     callback = function()
                         card.remove(function()
                             UI:close(screen)
@@ -1612,23 +1655,44 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                 controls_height = controls_height + remove:getSize().h
                 table.insert(focus_rows[offset + 3], remove)
             end
-            local height = math.max(1, math.floor(math.min(column * 1.4, body_height / 2 - controls_height - inset)))
+            local height = math.max(1, card_height - 2 * (padding + border) - controls_height)
             local picture
             if card.cover and lfs.attributes(card.cover, "mode") == "file" then
                 picture = Image:new{
-                    file = card.cover, width = column - inset, height = height, scale_factor = 0,
+                    file = card.cover, width = inner, height = height, scale_factor = 0,
                 }
             else
                 picture = Text:new{
-                    text = "Copertina non disponibile", width = column - 8,
+                    text = "Copertina non disponibile", width = inner,
                     face = Font:getFace("smallinfofont"), alignment = "center",
                 }
             end
-            row[#row + 1] = VerticalGroup:new{
-                Center:new{ dimen = Geom:new{ w = column, h = height }, picture },
-                label,
-                actions,
-                remove,
+            local holder = Center:new{ dimen = Geom:new{ w = inner, h = height }, picture }
+            if not card.cover and card.fetch_cover then
+                pending_covers[#pending_covers + 1] = function()
+                    local image = card.fetch_cover()
+                    if not image or closed then return end
+                    local replacement = Image:new{
+                        file = image, width = inner, height = height, scale_factor = 0,
+                    }
+                    holder[1]:free()
+                    holder[1] = replacement
+                    card.cover = image
+                    UI:setDirty(screen, "ui")
+                end
+            end
+            row[#row + 1] = Frame:new{
+                padding = padding, bordersize = border, radius = Screen:scaleBySize(8),
+                color = Blitbuffer.COLOR_DARK_GRAY, background = Blitbuffer.COLOR_WHITE,
+                VerticalGroup:new{
+                    holder,
+                    VGap:new{ width = gap },
+                    label,
+                    subtitle,
+                    VGap:new{ width = gap },
+                    actions,
+                    remove,
+                },
             }
         end
         local body
@@ -1639,6 +1703,7 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                 width = width - 2 * inset, face = Font:getFace("smallinfofont"), alignment = "center",
             }
         else
+            if #rows == 2 then table.insert(rows, 2, VGap:new{ width = inset }) end
             body = VerticalGroup:new(rows)
         end
         local layout = VerticalGroup:new{
@@ -1646,11 +1711,15 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
             Center:new{ dimen = Geom:new{ w = width, h = body_height }, body },
             footer,
         }
+        if shortcut then table.insert(focus_rows, 1, { shortcut }) end
         screen = ShelfScreen:new{
             layout = focus_rows,
             onClose = back,
             onShow = function(widget) UI:setDirty(widget, "ui") end,
-            onCloseWidget = function() UI:setDirty(nil, "ui") end,
+            onCloseWidget = function()
+                closed = true
+                UI:setDirty(nil, "ui")
+            end,
             Frame:new{ padding = 0, bordersize = 0, background = Blitbuffer.COLOR_WHITE, layout },
         }
         if Device:hasKeys() then
@@ -1659,6 +1728,14 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
         screen:mergeLayoutInVertical(footer)
         screen:refocusWidget()
         UI:show(screen)
+        local function loadNextCover()
+            if closed or not Network:isConnected() then return end
+            local load = table.remove(pending_covers, 1)
+            local ok, err = pcall(load)
+            if not ok then logger.warn("mangaonline: copertina preferiti", err) end
+            if #pending_covers > 0 then UI:scheduleIn(0.1, loadNextCover) end
+        end
+        if #pending_covers > 0 then UI:scheduleIn(0.1, loadNextCover) end
     end
     showPage(math.min(start_page or 1, pages))
 end
@@ -1691,7 +1768,7 @@ function Plugin:showSettings()
         },
         { text = "  Informazioni", action = function() self:showAbout() end },
         { text = "  Aggiornamenti", action = function(menu) UI:close(menu); self:showUpdates() end },
-    }, function() self:showHome() end)
+    }, function() self:showShelf() end)
 end
 
 function Plugin:showUpdates()
