@@ -21,12 +21,15 @@ local function checkbox(label, checked)
     return (checked and "☑ " or "☐ ") .. label
 end
 
-local function showList(title, items, back)
+local function showList(title, items, back, current_item)
     local rows = {}
     if back then
         rows[1] = { text = "‹ Indietro", action = function(menu) UI:close(menu); back() end }
     end
-    for _, item in ipairs(items) do rows[#rows + 1] = item end
+    for _, item in ipairs(items) do
+        rows[#rows + 1] = item
+        if item == current_item then rows.current = #rows end
+    end
     local menu
     menu = Menu:new{
         title = title,
@@ -228,58 +231,17 @@ local function newCatalog(source, ui)
         UI:show(Info:new{ text = "Serie salvata nei preferiti.", timeout = 2 })
     end
 
-    function Manga:showFavorites(back)
-        local items = {}
-        for path, favorite in pairs(favoriteList()) do
-            items[#items + 1] = {
-                text = favorite.title,
-                action = function(menu) UI:close(menu); self:showFavorite(path, back) end,
-            }
-        end
-        table.sort(items, function(a, b) return a.text:lower() < b.text:lower() end)
-        if #items == 0 then
-            UI:show(Info:new{ text = "Apri una serie e scegli «Aggiungi ai preferiti»." })
-            return
-        end
-        showList("Preferiti", items, back)
-    end
-
-    function Manga:showFavorite(path, back, return_to_grid)
-        local function favorites()
-            if return_to_grid then return_to_grid() else self:showFavorites(back) end
-        end
-        local function reopen() self:showFavorite(path, back, return_to_grid) end
-        local favorite = favoriteList()[path]
-        if not favorite then return end
-        local items = {}
-        if favorite.last then
-            items[#items + 1] = {
-                text = favorite.last_label and "Riprendi · " .. favorite.last_label or "Riprendi la lettura",
-                action = function(menu)
-                    self:readChapter(favorite.last, menu, favorite.last_label, favorite.title, true)
-                end,
-            }
-        end
-        items[#items + 1] = {
-            text = "Elenco capitoli",
-            action = function(menu) UI:close(menu); self:browse(path, favorite.title, reopen) end,
-        }
-        items[#items + 1] = {
-            text = "Rimuovi dai preferiti",
-            action = function(menu)
-                UI:show(Confirm:new{
-                    text = "Rimuovere «" .. favorite.title .. "» dai preferiti?",
-                    ok_callback = function()
-                        local updated = favoriteList()
-                        updated[path] = nil
-                        saveFavorites(updated)
-                        UI:close(menu)
-                        favorites()
-                    end,
-                })
+    local function removeFavorite(path, title, refresh)
+        UI:show(Confirm:new{
+            text = "Rimuovere «" .. title .. "» dai preferiti? I capitoli scaricati resteranno sul dispositivo.",
+            ok_text = "Rimuovi",
+            ok_callback = function()
+                local favorites = favoriteList()
+                favorites[path] = nil
+                saveFavorites(favorites)
+                refresh()
             end,
-        }
-        showList(favorite.title, items, favorites)
+        })
     end
 
     function Manga:search(query, page, back)
@@ -574,6 +536,24 @@ local function newCatalog(source, ui)
         return chapters, first, last
     end
 
+    local function firstChapter(series)
+        local chapters, first, last = seriesChapters(series)
+        local earliest, lowest
+        for _, chapter in ipairs(chapters) do
+            if chapter.path == first then return chapter end
+            local number = chapter.label:match("[Cc]apitolo%s+([%-]?%d+[.,]?%d*)")
+            number = number and tonumber((number:gsub(",", ".")))
+            if number and (not lowest or number < lowest) then
+                earliest, lowest = chapter, number
+            end
+        end
+        if first then return { path = first, label = "Primo capitolo" } end
+        if #chapters == 0 then error("Nessun capitolo disponibile per questa serie.", 0) end
+        if chapters[1].path == last then return chapters[#chapters] end
+        if chapters[#chapters].path == last then return chapters[1] end
+        return earliest or chapters[#chapters]
+    end
+
     local function seriesNavigation(path)
         local chapters, first, last = seriesChapters(path:match("^(.-)/read/"))
         if #chapters == 0 then return end
@@ -716,24 +696,22 @@ local function newCatalog(source, ui)
         showList("Seleziona capitoli", items, function() parent:updateItems() end)
     end
 
-    function Manga:showChapters(slug, known_path, title, screen, back)
+    function Manga:showChapters(slug, known_path, title, screen, back, current_id)
         local local_files = {}
-        if lfs.attributes(library, "mode") ~= "directory" then
-            UI:close(screen)
-            back()
-            return
-        end
-        for name in lfs.dir(library) do
-            local file = library .. "/" .. name
-            local series_slug, id = self:managedChapter(file)
-            if series_slug == slug and lfs.attributes(file, "mode") == "file" then
-                local_files[id] = file
+        if lfs.attributes(library, "mode") == "directory" then
+            for name in lfs.dir(library) do
+                local file = library .. "/" .. name
+                local series_slug, id = self:managedChapter(file)
+                if series_slug == slug and lfs.attributes(file, "mode") == "file" then
+                    local_files[id] = file
+                end
             end
         end
         local loadSource
         local function display(chapters, offline)
             local items = {}
             local entries = {}
+            local current_item
             if not offline and #chapters > 0 then
                 items[1] = {
                     text = "Seleziona capitoli",
@@ -760,6 +738,7 @@ local function newCatalog(source, ui)
                     read = summary.status == "complete" or settings:readSetting("percent_finished") == 1
                 end
                 local item = { text = chapter.label .. " · " .. chapterState(file, read) }
+                if id == current_id then current_item = item end
                 local entry = { chapter = chapter, file = file }
                 entry.update = function(path)
                     file, entry.file, local_files[id] = path, path, path
@@ -837,7 +816,7 @@ local function newCatalog(source, ui)
                 return
             end
             UI:close(screen)
-            showList(title .. (offline and " · Offline" or ""), items, back)
+            showList(title .. (offline and " · Offline" or ""), items, back, current_item)
         end
         loadSource = function()
             online("Carico i capitoli…", function()
@@ -1054,7 +1033,7 @@ local function newCatalog(source, ui)
                 local slug = path:match("[^/]+$")
                 if slug then
                     entries[slug] = {
-                        reading = opened[slug] or { label = favorite.last_label, time = 0 },
+                        reading = opened[slug] or { time = 0 },
                         favorite = favorite,
                         path = path,
                     }
@@ -1064,7 +1043,7 @@ local function newCatalog(source, ui)
         for slug, entry in pairs(entries) do
             local reading = favorites_only and entry.reading or entry
             local download = latest[slug]
-            local resume = reading.file
+            local resume = reading.file or (download and download.file)
             local old = stored[slug] or {}
             local label = reading.label
             if not label and resume then
@@ -1073,17 +1052,27 @@ local function newCatalog(source, ui)
             local volume = label and (
                 label:match("([Vv]olume%s*[%d.]+)") or label:match("([Vv]ol%.?%s*[%d.]+)")
             )
+            local title = (entry.favorite and entry.favorite.title) or reading.title or old.title or slug:gsub("-", " ")
             cards[#cards + 1] = {
-                title = (entry.favorite and entry.favorite.title) or reading.title or old.title or slug:gsub("-", " "),
+                title = title,
                 subtitle = volume or (label and label:match("([Cc]apitolo%s+[%d.%-]+)")) or label,
                 file = resume, source = source.name, time = reading.time,
                 cover = download and DocSettings:findCustomCoverFile(download.file),
                 chapters = function(screen, back)
-                    local series = old.chapter and old.chapter:match("^(.-)/read/")
-                    self:showChapters(slug, series, reading.title or old.title or slug:gsub("-", " "), screen, back)
+                    local series = entry.path or old.chapter and old.chapter:match("^(.-)/read/")
+                    local _, current_id = self:managedChapter(resume)
+                    self:showChapters(slug, series, title, screen, back, current_id)
                 end,
-                details = favorites_only and function(back)
-                    self:showFavorite(entry.path, nil, back)
+                start = favorites_only and function(screen)
+                    online("Cerco il primo capitolo…", function()
+                        local chapter = firstChapter(entry.path)
+                        return function()
+                            self:readChapter(chapter.path, screen, chapter.label, title)
+                        end
+                    end)
+                end,
+                remove = favorites_only and function(refresh)
+                    removeFavorite(entry.path, title, refresh)
                 end,
             }
         end
@@ -1448,7 +1437,7 @@ function Plugin:menuItems()
             end)
         end },
         { text = "  Preferiti", callback = function()
-            self:chooseSource("Preferiti", function(c, back) c:showFavorites(back) end, true)
+            self:showShelf(true)
         end },
         { text = "  Apri un link", callback = function()
             self:chooseSource("Apri un link", function(c, back) c:openLink(back) end)
@@ -1524,7 +1513,6 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
     local width, screen_height = Screen:getWidth(), Screen:getHeight()
     local inset = Screen:scaleBySize(12)
     local column = math.floor((width - 3 * inset) / 2)
-    local label_height = Screen:scaleBySize(38)
     local columns = 2
     local per_page = columns * 2
     local pages = math.max(1, math.ceil(#cards / per_page))
@@ -1532,7 +1520,7 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
         local screen
         local function back()
             UI:close(screen)
-            if favorites_only then self:showShelf(false, home_page) else self:showHome() end
+            if favorites_only and home_page then self:showShelf(false, home_page) else self:showHome() end
             return true
         end
         local controls = {{
@@ -1561,17 +1549,70 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
         }
         local header = Center:new{ dimen = Geom:new{ w = width, h = title:getSize().h + 2 * inset }, title }
         local body_height = screen_height - header:getSize().h - footer:getSize().h
-        local height = math.max(1, math.floor(math.min(column * 1.4, body_height / 2 - label_height - 2 * inset)))
         local rows, focus_rows = {}, {}
         local first = (page - 1) * per_page + 1
         for i = first, math.min(page * per_page, #cards) do
             local row_index = math.floor((i - first) / columns) + 1
+            local levels = favorites_only and 3 or 2
+            local offset = (row_index - 1) * levels
             if not rows[row_index] then
                 rows[row_index] = Group:new{ not_focusable = true }
-                focus_rows[row_index] = {}
+                for level = 1, levels do focus_rows[offset + level] = {} end
             end
             local row = rows[row_index]
             local card = cards[i]
+            local function refresh()
+                self:showShelf(favorites_only, page, home_page)
+            end
+            local function chapterList()
+                card.chapters(screen, refresh)
+            end
+            local title = card.title
+            if card.subtitle then title = title .. " · " .. card.subtitle end
+            local label = Button:new{
+                text = title, width = column - 8, callback = chapterList,
+                bordersize = 0, padding_v = Screen:scaleBySize(3),
+            }
+            local action_width = math.floor((column - 8) / 2)
+            local resume = Button:new{
+                text = card.file and "  Continua" or "  Inizia",
+                width = action_width, text_font_size = 16,
+                callback = function()
+                    if not card.file then
+                        card.start(screen)
+                        return
+                    end
+                    UI:close(screen)
+                    if lfs.attributes(card.file, "mode") == "file" then
+                        require("apps/reader/readerui"):showReader(card.file)
+                    else
+                        refresh()
+                    end
+                end,
+            }
+            local chapters = Button:new{
+                text = "  Capitoli", width = action_width, text_font_size = 16, callback = chapterList,
+            }
+            local actions = Group:new{ resume, chapters }
+            local controls_height = label:getSize().h + actions:getSize().h
+            table.insert(focus_rows[offset + 1], label)
+            table.insert(focus_rows[offset + 2], resume)
+            table.insert(focus_rows[offset + 2], chapters)
+            local remove
+            if favorites_only then
+                remove = Button:new{
+                    text = "  Rimuovi dai preferiti", width = 2 * action_width, text_font_size = 15,
+                    callback = function()
+                        card.remove(function()
+                            UI:close(screen)
+                            refresh()
+                        end)
+                    end,
+                }
+                controls_height = controls_height + remove:getSize().h
+                table.insert(focus_rows[offset + 3], remove)
+            end
+            local height = math.max(1, math.floor(math.min(column * 1.4, body_height / 2 - controls_height - inset)))
             local picture
             if card.cover and lfs.attributes(card.cover, "mode") == "file" then
                 picture = Image:new{
@@ -1583,23 +1624,12 @@ function Plugin:showShelf(favorites_only, start_page, home_page)
                     face = Font:getFace("smallinfofont"), alignment = "center",
                 }
             end
-            local title = card.title
-            if card.subtitle then title = title .. " · " .. card.subtitle end
-            local button = Button:new{
-                text = title, width = column - 8, callback = function()
-                    if card.details then
-                        UI:close(screen)
-                        card.details(function() self:showShelf(true, page, home_page) end)
-                    else
-                        card.chapters(screen, function() self:showShelf(false, page) end)
-                    end
-                end,
-            }
             row[#row + 1] = VerticalGroup:new{
                 Center:new{ dimen = Geom:new{ w = column, h = height }, picture },
-                button,
+                label,
+                actions,
+                remove,
             }
-            table.insert(focus_rows[row_index], button)
         end
         local body
         if #rows == 0 then
