@@ -1,0 +1,39 @@
+name: Publish mangaonline v0.4.13
+on:
+  push:
+    branches: [release-v0.4.13]
+    paths: [.github/workflows/publish-v0.4.13.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a69c4c878947de1a1511ff46f9d9d870a38b1a14
+          persist-credentials: false
+      - name: Validate Lua and build ZIP
+        run: |
+          set -euo pipefail
+          if ! command -v luac5.1 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lua5.1
+          fi
+          for script in mangaonline.koplugin/*.lua; do
+            luac5.1 -p "$script"
+          done
+          grep -F 'version = "0.4.13"' mangaonline.koplugin/_meta.lua
+          zip -q -r mangaonline-v0.4.13.koplugin.zip LICENSE mangaonline.koplugin
+          unzip -t mangaonline-v0.4.13.koplugin.zip
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - **Download multiplo**. Dalla Home apri una serie e tocca **Seleziona capitoli**. Scegli i capitoli da leggere offline oppure usa **Seleziona tutti**, poi tocca **Scarica**. I capitoli già presenti sul dispositivo vengono esclusi.
+          - **Avanzamento e interruzione**. Puoi seguire il conteggio e interrompere il download tra un capitolo e il successivo. I capitoli mancanti restano selezionati per un nuovo tentativo.
+          - **Caselle di spunta nelle impostazioni**. La spunta indica che una fonte o l’eliminazione automatica è attiva. Per conservare i capitoli precedenti sul dispositivo, togli la spunta a **Impostazioni → Eliminazione automatica**.
+          NOTES
+          gh release create v0.4.13 mangaonline-v0.4.13.koplugin.zip --target a69c4c878947de1a1511ff46f9d9d870a38b1a14 --title "mangaonline v0.4.13" --notes-file "${RUNNER_TEMP}/notes.md" --latest
