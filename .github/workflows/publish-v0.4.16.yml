@@ -1,0 +1,39 @@
+name: Publish mangaonline v0.4.16
+on:
+  push:
+    branches: [release-v0.4.16]
+    paths: [.github/workflows/publish-v0.4.16.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 17ff432ee7ffcaba0fb078bbbb457612028e5174
+          persist-credentials: false
+      - name: Validate Lua and build ZIP
+        run: |
+          set -euo pipefail
+          if ! command -v luac5.1 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lua5.1
+          fi
+          for script in mangaonline.koplugin/*.lua; do
+            luac5.1 -p "$script"
+          done
+          grep -F 'version = "0.4.16"' mangaonline.koplugin/_meta.lua
+          zip -q -r mangaonline-v0.4.16.koplugin.zip LICENSE mangaonline.koplugin
+          unzip -t mangaonline-v0.4.16.koplugin.zip
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/notes.md" <<'NOTES'
+          - **Home e Preferiti**. Ogni manga ha un riquadro con angoli arrotondati, copertina centrata, titolo e capitolo su righe separate. Il pulsante Preferiti è in alto a destra nella Home.
+          - **Copertine nei Preferiti**. Anche le serie che non hai ancora iniziato possono mostrare la copertina. Quando sei online, mangaonline scarica le immagini mancanti della pagina visibile e le salva per la consultazione offline.
+          - **Freccia per tornare indietro**. Tocca la freccia per tornare alla schermata precedente. Negli elenchi la trovi nella barra del titolo anche quando cambi pagina.
+          NOTES
+          gh release create v0.4.16 mangaonline-v0.4.16.koplugin.zip --target 17ff432ee7ffcaba0fb078bbbb457612028e5174 --title "mangaonline v0.4.16" --notes-file "${RUNNER_TEMP}/notes.md" --latest
